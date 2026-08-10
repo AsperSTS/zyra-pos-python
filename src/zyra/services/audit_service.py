@@ -13,12 +13,13 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from zyra.core.serialization import Serializable
 from zyra.data.database import session_scope
 from zyra.data.models.audit import AUDIT_LABELS, AUDIT_SENSITIVE, AuditEntry
 
 
 @dataclass(frozen=True)
-class AuditRow:
+class AuditRow(Serializable):
     id: int
     date: _dt.datetime
     action: str

@@ -41,7 +41,11 @@ def as_admin(db):
 
 @pytest.fixture()
 def catalog(as_admin):
-    """Dos productos con costo conocido, para verificar utilidades."""
+    """Dos productos con costo conocido, para verificar utilidades.
+
+    **No abre la caja**: hay pruebas que verifican justo que sin turno abierto
+    no se puede vender. Quien necesite vender usa la fixture `caja`.
+    """
     from zyra.services import catalog_service
 
     catalog_service.create_product(
@@ -65,3 +69,12 @@ def catalog(as_admin):
         }
     )
     return catalog_service
+
+
+@pytest.fixture()
+def caja(catalog):
+    """Catálogo cargado y caja abierta. Para todo lo que implique cobrar."""
+    from zyra.services import cash_service
+
+    cash_service.open_session(0.0)
+    return catalog

@@ -53,7 +53,7 @@ def test_el_manifiesto_describe_el_contenido(catalog, negocio):
 
 def test_migrar_de_una_pc_a_otra(catalog, negocio, tmp_path, monkeypatch):
     """El caso real: computadora nueva, base vacía, restaurar y seguir."""
-    catalog.quick_create("ARTICULO UNICO DE ESTA PC", 55.0)
+    catalog.quick_create("ARTICULO UNICO DE ESTA PC", 55.0, cost_price=30.0)
     original = catalog.list_products()
     respaldo = backup_service.create_backup(destination=negocio / "tienda")
 

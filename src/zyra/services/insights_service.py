@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from sqlalchemy import func
 
 from zyra.core.formatting import fmt_money
+from zyra.core.serialization import Serializable
 from zyra.data.database import session_scope
 from zyra.data.models import Expense, Loan, Product, Sale, SaleItem
 
@@ -43,7 +44,7 @@ def plural(count: int, singular: str, plural_form: str | None = None) -> str:
 
 
 @dataclass(frozen=True)
-class Insight:
+class Insight(Serializable):
     """Una observación accionable."""
 
     title: str
@@ -444,7 +445,7 @@ def _top_earner(since: _dt.datetime) -> list[Insight]:
 
 
 @dataclass(frozen=True)
-class HeadlineMetrics:
+class HeadlineMetrics(Serializable):
     revenue: float
     profit: float
     expenses: float

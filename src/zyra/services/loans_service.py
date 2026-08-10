@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from loguru import logger
 from sqlalchemy import func
 
+from zyra.core.serialization import Serializable
 from zyra.data.database import session_scope
 from zyra.data.models import Customer, Loan, LoanPayment
 
@@ -17,7 +18,7 @@ class LoanError(Exception):
 
 
 @dataclass(frozen=True)
-class LoanRow:
+class LoanRow(Serializable):
     id: int
     customer_name: str
     phone: str

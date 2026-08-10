@@ -81,18 +81,51 @@ class MainWindow(ResponsiveMixin, QMainWindow):
         self._current_index = -1
         self.navigate(self._first_allowed_page())
 
+        self._install_checkpoint()
         self._install_idle_watch()
+
+    # ── Persistencia periódica ───────────────────────────────────────────
+
+    def _install_checkpoint(self) -> None:
+        """Vuelca el WAL al archivo principal cada tantos minutos.
+
+        En modo WAL, las escrituras recientes viven en `zyra.db-wal`. Si se va
+        la luz, SQLite las recupera al reabrir — pero acotar la ventana reduce
+        lo que está en juego. Con 5 minutos, un apagón cuesta a lo más 5
+        minutos de ventas en vez de todo lo que llevara la app abierta.
+
+        Es barato: si no hay nada que volcar, no hace nada.
+        """
+        minutes = max(1, get_settings().checkpoint_minutes)
+        self._checkpoint_timer = QTimer(self)
+        self._checkpoint_timer.setInterval(minutes * 60_000)
+        self._checkpoint_timer.timeout.connect(self._checkpoint)
+        self._checkpoint_timer.start()
+        logger.debug(f"Checkpoint automático cada {minutes} min.")
+
+    def _checkpoint(self) -> None:
+        try:
+            from zyra.data.database import get_db
+
+            get_db().checkpoint()
+        except Exception:
+            # Un checkpoint fallido no puede interrumpir una venta.
+            logger.exception("Checkpoint automático fallido")
 
     # ── Bloqueo por inactividad ──────────────────────────────────────────
 
     def _install_idle_watch(self) -> None:
-        """Vigila la inactividad y cierra la sesión sola.
+        """Cierra la sesión sola tras un rato sin actividad.
 
-        El riesgo: el cajero se va a comer con la sesión abierta y quien llegue
-        puede vender o ver los números a su nombre. Se revisa cada minuto en
-        vez de con cada tecla porque el costo de comprobar es cero y así el
-        timer no compite con el teclado en la caja.
+        **Desactivado por defecto.** Cerrar la sesión cada 15 minutos era
+        tedioso y no protegía gran cosa: quien quisiera hacer algo indebido
+        sólo tenía que volver a teclear el PIN. El control real es el corte de
+        caja. Esto queda para quien tenga la caja en un lugar expuesto.
         """
+        if get_settings().session_timeout_minutes <= 0:
+            self._idle_timer = None
+            return
+
         self._idle_timer = QTimer(self)
         self._idle_timer.setInterval(60_000)
         self._idle_timer.timeout.connect(self._check_idle)
@@ -115,7 +148,8 @@ class MainWindow(ResponsiveMixin, QMainWindow):
             return
         minutes = auth_service.idle_minutes()
         logger.info(f"Sesión expirada tras {minutes:.0f} min de inactividad.")
-        self._idle_timer.stop()
+        if self._idle_timer is not None:
+            self._idle_timer.stop()
         inform(
             self,
             "Sesión cerrada",

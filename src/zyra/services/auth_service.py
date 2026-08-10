@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from zyra.core.serialization import Serializable
 from zyra.core.text import upper
 from zyra.data.database import session_scope
 from zyra.data.models.users import (
@@ -59,7 +60,7 @@ class WeakPin(AuthError):
 
 
 @dataclass(frozen=True)
-class Session:
+class Session(Serializable):
     """Usuario conectado. Inmutable: cambiar de usuario es crear otra sesión."""
 
     user_id: int
@@ -187,9 +188,13 @@ def idle_minutes() -> float:
 def is_expired() -> bool:
     """True si la sesión lleva demasiado tiempo inactiva.
 
-    El riesgo real: el cajero se va a comer y deja la sesión abierta. Quien
-    llegue puede vender, cancelar o ver los números con su nombre. El timeout
-    se configura en `settings.session_timeout_minutes`; 0 lo desactiva.
+    **Desactivado por defecto** (`session_timeout_minutes = 0`). Cerrar la
+    sesión cada 15 minutos era tedioso y no protegía gran cosa: quien quisiera
+    hacer algo indebido sólo tenía que volver a teclear el PIN.
+
+    El control real es el corte de caja (`cash_service`): al cerrar el turno se
+    cuenta el efectivo y la diferencia aparece el mismo día, con nombre y hora.
+    Esto queda como opción para quien tenga la caja en un lugar expuesto.
     """
     if _session is None or _last_activity is None:
         return False
@@ -198,7 +203,7 @@ def is_expired() -> bool:
 
         limit = get_settings().session_timeout_minutes
     except Exception:
-        limit = 15
+        limit = 0
     if limit <= 0:
         return False
     return idle_minutes() >= limit
@@ -350,7 +355,7 @@ def set_active(user_id: int, active: bool) -> None:
 
 
 @dataclass(frozen=True)
-class UserRow:
+class UserRow(Serializable):
     id: int
     name: str
     role: str

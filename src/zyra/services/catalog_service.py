@@ -13,6 +13,7 @@ from loguru import logger
 from sqlalchemy import or_
 from sqlalchemy.orm import Query, joinedload, selectinload
 
+from zyra.core.serialization import Serializable
 from zyra.core.text import normalize_barcode, search_key, upper
 from zyra.data.database import session_scope
 from zyra.data.models import Category, Product, ProductBarcode
@@ -34,7 +35,7 @@ class OutOfInternalCodes(CatalogError):
 
 
 @dataclass(frozen=True)
-class ProductRow:
+class ProductRow(Serializable):
     """Snapshot plano de un producto.
 
     Las vistas guardaban instancias ORM después de cerrar la sesión y luego
@@ -320,13 +321,21 @@ def quick_create(
     category_id: int | None = None,
     cost_price: float = 0.0,
     stock: float = 1.0,
+    require_cost: bool = True,
 ) -> ProductRow:
-    """Alta en plena venta de algo que llegó sin código.
+    """Alta en plena venta de algo que llegó sin código — el *producto común*.
 
     Es el caso del cliente parado en el mostrador con un comal: hay que
-    cobrarlo ya. Se pide lo mínimo (nombre, precio, categoría), se le asigna un
-    código interno solo, y se sigue vendiendo. El resto de los datos se
-    completan después desde Inventario.
+    cobrarlo ya. Se pide lo mínimo, se le asigna un código interno solo, y se
+    sigue vendiendo.
+
+    **El costo es obligatorio.** En un negocio informal, la mayor parte del
+    catálogo puede entrar por aquí; si el costo se queda en cero, la utilidad
+    que reporta la app es el precio de venta completo y todos los números del
+    negocio quedan inflados. Es el error que hace inútiles los reportes.
+
+    `require_cost=False` sólo para la importación desde Eleventa, donde el
+    costo puede no venir en el origen.
     """
     auth_service.require("alta_rapida_producto")
 
@@ -335,6 +344,18 @@ def quick_create(
         raise CatalogError("El nombre es obligatorio.")
     if sale_price <= 0:
         raise CatalogError("El precio de venta debe ser mayor a cero.")
+    if require_cost and cost_price <= 0:
+        raise CatalogError(
+            "Falta en cuánto lo compraste. Sin el costo, la app reportaría "
+            "toda la venta como ganancia y tus números saldrían inflados."
+        )
+    if cost_price > sale_price:
+        raise CatalogError(
+            f"Lo compraste en {cost_price:.2f} y lo venderías en "
+            f"{sale_price:.2f}: perderías dinero en cada pieza. Revísalo."
+        )
+    if stock <= 0:
+        raise CatalogError("Las unidades deben ser al menos 1.")
 
     code = next_internal_code()
     with session_scope() as session:

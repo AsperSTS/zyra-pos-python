@@ -32,17 +32,17 @@ class QuickProductDialog(QDialog):
     def __init__(self, initial_name: str = "", parent=None):
         super().__init__(parent)
         self.created: ProductRow | None = None
-        self.setWindowTitle("Producto sin código")
+        self.setWindowTitle("Producto común")
         self.setMinimumWidth(440)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
         layout.setSpacing(SPACE[4])
 
-        layout.addWidget(label("Dar de alta en la caja", role="title"))
+        layout.addWidget(label("Producto común", role="title"))
         layout.addWidget(
             label(
-                "Sólo lo necesario para cobrarlo ya. La app le asigna un código "
+                "Algo que llegó sin código de barras. La app le asigna un código "
                 "de 4 dígitos; los demás datos los completas después.",
                 role="subtitle",
             )
@@ -69,9 +69,9 @@ class QuickProductDialog(QDialog):
 
         form.addRow("Producto *:", self.inp_name)
         form.addRow("Categoría:", self.cmb_category)
-        form.addRow("Precio de venta *:", self.inp_price)
-        form.addRow("Costo:", self.inp_cost)
-        form.addRow("Cuántos hay:", self.inp_quantity)
+        form.addRow("Lo compraste en *:", self.inp_cost)
+        form.addRow("Lo vendes en *:", self.inp_price)
+        form.addRow("Cuántas unidades *:", self.inp_quantity)
         layout.addLayout(form)
 
         self.hint = Card(elevated=False)
@@ -99,7 +99,7 @@ class QuickProductDialog(QDialog):
 
         self.inp_name.setFocus()
         if initial_name:
-            self.inp_price.setFocus()
+            self.inp_cost.setFocus()
 
     # ── Ayudas en vivo ───────────────────────────────────────────────────
 
@@ -132,9 +132,23 @@ class QuickProductDialog(QDialog):
             warn(self, "Falta el nombre", "Escribe cómo se llama el producto.")
             self.inp_name.setFocus()
             return
+        if self.inp_cost.value() <= 0:
+            warn(
+                self,
+                "Falta el costo",
+                "Escribe en cuánto lo compraste.\n\nSin ese dato la app "
+                "reportaría toda la venta como ganancia y tus números "
+                "saldrían inflados.",
+            )
+            self.inp_cost.setFocus()
+            return
         if price <= 0:
             warn(self, "Falta el precio", "Escribe en cuánto lo vas a vender.")
             self.inp_price.setFocus()
+            return
+        if self.inp_quantity.value(1.0) <= 0:
+            warn(self, "Faltan las unidades", "¿Cuántas piezas tienes?")
+            self.inp_quantity.setFocus()
             return
 
         try:

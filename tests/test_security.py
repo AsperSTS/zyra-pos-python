@@ -163,10 +163,28 @@ def test_auditar_nunca_tumba_la_operacion(catalog, monkeypatch):
 # ── Expiración de sesión ─────────────────────────────────────────────────
 
 
-def test_la_sesion_expira_por_inactividad(db, monkeypatch):
-    """El cajero se va a comer y deja la caja abierta."""
+def test_la_sesion_no_expira_por_defecto(db, monkeypatch):
+    """Cerrar la sesión cada rato es tedioso y no protegía gran cosa.
+
+    El control real es el corte de caja. Esto queda como opción para quien
+    tenga la caja en un lugar expuesto.
+    """
     auth_service.ensure_default_admin()
     auth_service.login("ADMIN", "1234")
+    monkeypatch.setattr(
+        auth_service, "_last_activity", _dt.datetime.now() - _dt.timedelta(hours=8)
+    )
+
+    assert not auth_service.is_expired()
+
+
+def test_la_sesion_expira_si_se_configura(db, monkeypatch):
+    """El cajero se va a comer y deja la caja abierta."""
+    from zyra.config.settings import get_settings
+
+    auth_service.ensure_default_admin()
+    auth_service.login("ADMIN", "1234")
+    monkeypatch.setattr(get_settings(), "session_timeout_minutes", 15)
     assert not auth_service.is_expired()
 
     monkeypatch.setattr(
@@ -177,8 +195,11 @@ def test_la_sesion_expira_por_inactividad(db, monkeypatch):
 
 
 def test_la_actividad_reinicia_el_contador(db, monkeypatch):
+    from zyra.config.settings import get_settings
+
     auth_service.ensure_default_admin()
     auth_service.login("ADMIN", "1234")
+    monkeypatch.setattr(get_settings(), "session_timeout_minutes", 15)
     monkeypatch.setattr(
         auth_service, "_last_activity", _dt.datetime.now() - _dt.timedelta(minutes=30)
     )
@@ -190,7 +211,7 @@ def test_la_actividad_reinicia_el_contador(db, monkeypatch):
 
 
 def test_el_timeout_se_puede_desactivar(db, monkeypatch):
-    """Un negocio de una sola persona no quiere teclear el PIN todo el día."""
+    """Cero significa nunca. Es el default."""
     from zyra.config.settings import get_settings
 
     auth_service.ensure_default_admin()

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from loguru import logger
 from sqlalchemy.orm import joinedload
 
+from zyra.core.serialization import Serializable
 from zyra.core.text import clean, upper
 from zyra.data.database import session_scope
 from zyra.data.models import PriceChange, Product, StockEntry
@@ -46,7 +47,7 @@ class StockError(Exception):
 
 
 @dataclass(frozen=True)
-class StockEntryRow:
+class StockEntryRow(Serializable):
     id: int
     product_id: int
     product_name: str
@@ -67,7 +68,7 @@ class StockEntryRow:
 
 
 @dataclass(frozen=True)
-class PriceChangeRow:
+class PriceChangeRow(Serializable):
     id: int
     product_id: int
     product_name: str

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from loguru import logger
 
 from zyra.core.formatting import today_range
+from zyra.core.serialization import Serializable
 from zyra.data.database import session_scope
 from zyra.data.models import Customer, Loan, Product, Sale, SaleItem
 from zyra.data.models.sales import PAYMENT_CREDIT
@@ -17,7 +18,7 @@ class SaleError(Exception):
 
 
 @dataclass
-class CartLine:
+class CartLine(Serializable):
     product_id: int
     barcode: str
     name: str
@@ -32,7 +33,7 @@ class CartLine:
 
 
 @dataclass
-class Cart:
+class Cart(Serializable):
     """Carrito en memoria de una pestaña del POS.
 
     Antes era una lista de dicts manipulada directamente por el widget; mover
@@ -85,7 +86,7 @@ class Cart:
 
 
 @dataclass(frozen=True)
-class SaleResult:
+class SaleResult(Serializable):
     sale_id: int
     total: float
     paid: float
@@ -109,6 +110,14 @@ def checkout(
     from zyra.services import auth_service
 
     auth_service.require("vender")
+
+    # Sin turno abierto, esta venta no cabría en ningún corte.
+    from zyra.config.settings import get_settings
+
+    if get_settings().require_open_register:
+        from zyra.services import cash_service
+
+        cash_service.require_open()
 
     if cart.is_empty():
         raise SaleError("Agrega artículos antes de cobrar.")

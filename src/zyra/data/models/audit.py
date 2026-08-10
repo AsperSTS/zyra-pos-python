@@ -34,6 +34,10 @@ AUDIT_USER_CREATE = "usuario.crear"
 AUDIT_USER_PIN = "usuario.pin"
 AUDIT_USER_DISABLE = "usuario.desactivar"
 
+AUDIT_CASH_OPEN = "caja.abrir"
+AUDIT_CASH_CLOSE = "caja.cerrar"
+AUDIT_CASH_MOVE = "caja.movimiento"
+
 AUDIT_BACKUP = "respaldo.crear"
 AUDIT_RESTORE = "respaldo.restaurar"
 
@@ -50,6 +54,9 @@ AUDIT_LABELS = {
     AUDIT_USER_CREATE: "Creó un usuario",
     AUDIT_USER_PIN: "Cambió un PIN",
     AUDIT_USER_DISABLE: "Desactivó un usuario",
+    AUDIT_CASH_OPEN: "Abrió la caja",
+    AUDIT_CASH_CLOSE: "Hizo el corte de caja",
+    AUDIT_CASH_MOVE: "Movió efectivo de la caja",
     AUDIT_BACKUP: "Creó un respaldo",
     AUDIT_RESTORE: "Restauró un respaldo",
 }
@@ -62,6 +69,8 @@ AUDIT_SENSITIVE = frozenset(
         AUDIT_PRICE_CHANGE,
         AUDIT_USER_PIN,
         AUDIT_LOCKOUT,
+        AUDIT_CASH_MOVE,
+        AUDIT_CASH_CLOSE,
         AUDIT_RESTORE,
     }
 )

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from loguru import logger
 from sqlalchemy import extract, func
 
+from zyra.core.serialization import Serializable
 from zyra.data.database import session_scope
 from zyra.data.models import Expense
 
@@ -17,7 +18,7 @@ class ExpenseError(Exception):
 
 
 @dataclass(frozen=True)
-class ExpenseRow:
+class ExpenseRow(Serializable):
     id: int
     date: _dt.datetime
     description: str

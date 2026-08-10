@@ -28,10 +28,18 @@ class Settings:
     #: Respaldo automático al cerrar la app, y cuántos conservar.
     auto_backup: bool = True
     auto_backup_keep: int = 10
-    #: Minutos de inactividad antes de pedir el PIN de nuevo. 0 lo desactiva.
-    #: 15 min es el equilibrio: cubre el rato que el cajero deja la caja sola
-    #: sin exigir el PIN cada vez que atiende a alguien.
-    session_timeout_minutes: int = 15
+    #: Minutos de inactividad antes de pedir el PIN de nuevo. **0 = nunca**,
+    #: que es el default: en una caja, re-teclear el PIN cada rato es tedioso y
+    #: no protege gran cosa. El control real es el corte de caja.
+    session_timeout_minutes: int = 0
+
+    #: Cada cuántos minutos se vuelca el WAL al archivo principal. Acota lo que
+    #: se perdería en un corte de luz: con 5 min, a lo más se pierden 5 min de
+    #: ventas en vez de todo lo que lleve la app abierta.
+    checkpoint_minutes: int = 5
+    #: Exigir caja abierta para poder cobrar. Sin esto las ventas quedarían
+    #: fuera de todo corte.
+    require_open_register: bool = True
 
     _path: Path | None = field(default=None, repr=False, compare=False)
 
