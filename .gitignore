@@ -1,0 +1,80 @@
+# ─── Python ──────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.installed.cfg
+
+# Entornos virtuales (el entorno real es conda: zyra_312_dev)
+.venv/
+venv/
+env/
+
+# ─── Herramientas ────────────────────────────────────────────────────────
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# ─── Compilación ─────────────────────────────────────────────────────────
+build/nuitka/
+build/*.build/
+build/*.dist/
+build/*.onefile-build/
+dist/
+*.spec
+
+# ─── Datos locales: nunca al repo ────────────────────────────────────────
+# La base de un negocio real no se versiona.
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+logs/
+
+# Migración: staging y perfil son de cada cliente, no del proyecto.
+staging_eleventa.db
+perfil_eleventa.json
+*.staging.db
+
+# La base de Eleventa trae datos reales de un negocio. Se comparte aparte,
+# no por git (12 MB de nombres, teléfonos y ventas de clientes).
+migration db/
+*.FDB
+*.fdb
+*.fbk
+
+# ─── Descartes ───────────────────────────────────────────────────────────
+# Código superseded que se conserva localmente. Ver basura/README.md.
+basura/
+
+# ─── graphify ────────────────────────────────────────────────────────────
+# El grafo entero se regenera con `graphify update .` (sólo AST, sin costo de
+# API). Versionarlo significaría 1.6 MB de JSON cambiando en cada commit de
+# código, con conflicto garantizado en cada merge. Quien clone el repo corre
+# `graphify update .` una vez y lo tiene.
+graphify-out/
+
+# ─── Sistema operativo ───────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+Desktop.ini
+
+# ─── Editores ────────────────────────────────────────────────────────────
+.idea/
+*.swp
+*.swo
+*~
+# .vscode/ se versiona a propósito: define el intérprete del proyecto.
+.vscode/*
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/extensions.json

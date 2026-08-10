@@ -1,0 +1,80 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zyra-pos"
+version = "2.0.0"
+description = "Zyra — Punto de Venta para negocios pequeños"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "Proprietary" }
+authors = [{ name = "AsperSTS" }]
+
+dependencies = [
+    "PySide6>=6.8",
+    "SQLAlchemy>=2.0.36,<2.1",
+    "pandas>=2.2.3",
+    "numpy>=2.1",
+    "matplotlib>=3.10",
+    "loguru>=0.7.3,<0.8",
+    "qt-material>=2.15",
+]
+
+[project.optional-dependencies]
+# Migración desde Eleventa (Firebird). Sólo se necesita en la máquina que
+# hace la importación, no en cada caja.
+#
+# firebird-driver requiere fbclient 3.0+, que NO puede abrir el ODS 11 de
+# Eleventa en modo embebido. Para ese caso hace falta el driver legado `fdb`
+# junto al fbclient 2.5 que trae la propia Eleventa. Ver
+# docs/MIGRACION_ELEVENTA.md; `source.py` intenta ambos drivers.
+migration = ["firebird-driver>=1.10"]
+migration-legacy = ["fdb>=2.0"]
+build = ["nuitka>=2.5", "ordered-set", "zstandard"]
+dev = [
+    "pytest>=8.0",
+    "pytest-qt>=4.4",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+zyra = "zyra.app:main"
+zyra-migrate = "zyra.migration.cli:main"
+zyra-backup = "zyra.cli.backup_cli:main"
+
+[project.gui-scripts]
+zyra-gui = "zyra.app:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["zyra*"]
+
+[tool.setuptools.package-data]
+zyra = ["resources/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 92
+src = ["src", "tests"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = [
+    "E501",
+    # Un `if` anidado a veces separa dos condiciones que significan cosas
+    # distintas ("¿está agotado?" y "¿lo vende igual?"). Colapsarlas en un
+    # `and` esconde esa diferencia.
+    "SIM102",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/zyra/data/database.py" = ["F403", "F405"]

@@ -1,0 +1,16 @@
+LICENCIA DE USO — ZYRA PUNTO DE VENTA
+
+Copyright (c) 2026 AsperSTS. Todos los derechos reservados.
+
+Este software se licencia, no se vende. La compra otorga una licencia de uso
+perpetua, no exclusiva e intransferible para instalar y usar Zyra en los
+equipos del negocio del comprador.
+
+No está permitido redistribuir, revender, sublicenciar, descompilar ni derivar
+obras de este software sin autorización escrita del titular.
+
+EL SOFTWARE SE ENTREGA "TAL CUAL", SIN GARANTÍA DE NINGÚN TIPO, EXPRESA O
+IMPLÍCITA. EL TITULAR NO SERÁ RESPONSABLE POR RECLAMACIONES, DAÑOS U OTRAS
+RESPONSABILIDADES DERIVADAS DEL USO DEL SOFTWARE.
+
+El respaldo de los datos del negocio es responsabilidad del usuario.

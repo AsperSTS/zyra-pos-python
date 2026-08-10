@@ -1,0 +1,489 @@
+"""Punto de venta: cuatro carritos, lector de barras y alta rápida."""
+
+from __future__ import annotations
+
+from loguru import logger
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QInputDialog,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from zyra.config.theme import (
+    ACCENT_500,
+    DANGER,
+    SPACE,
+    Breakpoint,
+)
+from zyra.core.formatting import fmt_money, fmt_qty
+from zyra.services import catalog_service, sales_service
+from zyra.services.auth_service import PermissionDenied
+from zyra.services.catalog_service import ProductRow
+from zyra.services.sales_service import Cart, SaleError
+from zyra.ui.dialogs import PaymentDialog, QuickProductDialog
+from zyra.ui.helpers import (
+    ALIGN_CENTER,
+    ALIGN_RIGHT,
+    cell,
+    confirm,
+    error,
+    inform,
+    label,
+    money_cell,
+    warn,
+)
+from zyra.ui.views.base import BaseView
+from zyra.ui.widgets import (
+    BigActionButton,
+    Card,
+    GhostButton,
+    IconButton,
+    ScanLineEdit,
+    SecondaryButton,
+    StyledTable,
+    TableWithEmptyState,
+)
+
+#: Cuatro clientes a la vez: es lo que un mostrador chico llega a manejar sin
+#: que el cajero se pierda de qué ticket es de quién.
+CART_COUNT = 4
+
+COL_DELETE = 0
+COL_CODE = 1
+COL_NAME = 2
+COL_PRICE = 3
+COL_QTY = 4
+COL_SUBTOTAL = 5
+
+
+class SaleTab(QWidget):
+    """Un ticket: buscador, carrito y cobro."""
+
+    sale_completed = Signal()
+    cart_changed = Signal(bool)  # True si tiene artículos
+
+    def __init__(self, number: int, parent=None):
+        super().__init__(parent)
+        self.number = number
+        self.cart = Cart()
+        self._suggestions: list[ProductRow] = []
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, SPACE[3], 0, 0)
+        layout.setSpacing(SPACE[3])
+
+        layout.addWidget(self._build_scan_bar())
+
+        # Splitter: el cajero decide cuánto espacio quiere para sugerencias.
+        splitter = QSplitter(Qt.Vertical)
+        splitter.setChildrenCollapsible(True)
+        splitter.addWidget(self._build_suggestions())
+        splitter.addWidget(self._build_cart())
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([0, 600])
+        self._splitter = splitter
+        layout.addWidget(splitter, 1)
+
+        layout.addWidget(self._build_footer())
+        self._refresh_cart()
+
+    # ── Construcción ─────────────────────────────────────────────────────
+
+    def _build_scan_bar(self) -> Card:
+        card = Card(elevated=False)
+        row = QHBoxLayout(card)
+        row.setContentsMargins(SPACE[3], SPACE[2], SPACE[3], SPACE[2])
+        row.setSpacing(SPACE[2])
+
+        icon = label("🔍")
+        icon.setStyleSheet("font-size:18px;")
+
+        self.txt_scan = ScanLineEdit(
+            "Escanea el código o escribe el nombre — Enter para agregar"
+        )
+        self.txt_scan.scanned.connect(self._on_scanned)
+        self.txt_scan.submitted.connect(self._on_typed)
+        self.txt_scan.textChanged.connect(self._live_search)
+
+        self.btn_quick = SecondaryButton("Sin código", "🏷")
+        self.btn_quick.setToolTip(
+            "Dar de alta algo que no está en el sistema (F2)"
+        )
+        self.btn_quick.clicked.connect(self._quick_create)
+
+        row.addWidget(icon)
+        row.addWidget(self.txt_scan, 1)
+        row.addWidget(self.btn_quick)
+        return card
+
+    def _build_suggestions(self) -> QWidget:
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.tbl_suggestions = StyledTable(
+            ["CÓDIGO", "PRODUCTO", "EXIST.", "PRECIO"],
+            stretch_column=1,
+            numeric_columns=(2, 3),
+        )
+        self.tbl_suggestions.setMaximumHeight(190)
+        self.tbl_suggestions.doubleClicked.connect(self._pick_suggestion)
+        # Enter sobre la lista también agrega: el cajero no debe soltar el teclado.
+        QShortcut(QKeySequence(Qt.Key_Return), self.tbl_suggestions, self._pick_current)
+        layout.addWidget(self.tbl_suggestions)
+
+        container.setVisible(False)
+        self._suggestions_box = container
+        return container
+
+    def _build_cart(self) -> Card:
+        """El carrito va sobre una superficie blanca, no sobre el fondo gris:
+        es la zona donde el cajero mira todo el día."""
+        self.tbl_cart = TableWithEmptyState(
+            ["", "CÓDIGO", "PRODUCTO", "PRECIO", "CANT", "SUBTOTAL"],
+            empty_icon="🛒",
+            empty_title="Carrito vacío",
+            empty_hint="Escanea un producto o escribe su nombre para empezar.",
+            stretch_column=COL_NAME,
+            numeric_columns=(COL_PRICE, COL_QTY, COL_SUBTOTAL),
+        )
+        self.tbl_cart.table.fix_column_width(COL_DELETE, 44)
+        self.tbl_cart.table.cellDoubleClicked.connect(self._edit_quantity)
+
+        card = Card()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(SPACE[1], SPACE[1], SPACE[1], SPACE[1])
+        layout.addWidget(self.tbl_cart)
+        return card
+
+    def _build_footer(self) -> Card:
+        card = Card()
+        row = QHBoxLayout(card)
+        row.setContentsMargins(SPACE[5], SPACE[3], SPACE[5], SPACE[3])
+        row.setSpacing(SPACE[3])
+
+        btn_clear = GhostButton("Limpiar", "🗑")
+        btn_clear.clicked.connect(self._clear_cart)
+        btn_remove = GhostButton("Quitar", "−")
+        btn_remove.clicked.connect(self._remove_selected)
+
+        self.lbl_items = label("0 artículos", role="caption")
+
+        totals = QVBoxLayout()
+        totals.setSpacing(0)
+        totals.addWidget(label("TOTAL", role="overline"))
+        self.lbl_total = label(fmt_money(0), role="total")
+        totals.addWidget(self.lbl_total)
+
+        self.btn_pay = BigActionButton("COBRAR", "F12")
+        self.btn_pay.clicked.connect(self.checkout)
+
+        row.addWidget(btn_clear)
+        row.addWidget(btn_remove)
+        row.addStretch()
+        row.addWidget(self.lbl_items)
+        row.addSpacing(SPACE[5])
+        row.addLayout(totals)
+        row.addSpacing(SPACE[5])
+        row.addWidget(self.btn_pay)
+        return card
+
+    # ── Entrada ──────────────────────────────────────────────────────────
+
+    def _on_scanned(self, code: str) -> None:
+        """Vino de un lector: al carrito sin preguntar."""
+        product = catalog_service.find_by_code(code)
+        if product is None:
+            # Un código escaneado que no existe es mercancía nueva: ofrecer
+            # darla de alta ahí mismo en vez de dejar al cajero atorado.
+            self._offer_register_unknown(code)
+            return
+        self._add(product)
+
+    def _on_typed(self, term: str) -> None:
+        """Se tecleó y se dio Enter."""
+        if self._suggestions:
+            self._pick_current()
+            return
+        product = catalog_service.find_for_sale(term)
+        if product is None:
+            self._offer_register_unknown(term, is_code=False)
+            return
+        self._add(product)
+
+    def _offer_register_unknown(self, term: str, is_code: bool = True) -> None:
+        message = (
+            f'El código {term} no está registrado.\n\n¿Lo damos de alta ahora?'
+            if is_code
+            else f'No encontré "{term}".\n\n¿Lo damos de alta ahora?'
+        )
+        if not confirm(self, "Producto no registrado", message):
+            self.txt_scan.reset()
+            return
+        self._quick_create(initial_name="" if is_code else term)
+
+    def _live_search(self, text: str) -> None:
+        self._suggestions = catalog_service.search_products(text.strip())
+        if not self._suggestions:
+            self._suggestions_box.setVisible(False)
+            self._splitter.setSizes([0, 600])
+            return
+
+        self.tbl_suggestions.setRowCount(len(self._suggestions))
+        for row, product in enumerate(self._suggestions):
+            out = product.stock <= 0
+            self.tbl_suggestions.setItem(row, 0, cell(product.display_code))
+            self.tbl_suggestions.setItem(row, 1, cell(product.name))
+            self.tbl_suggestions.setItem(
+                row,
+                2,
+                cell(
+                    "AGOTADO" if out else fmt_qty(product.stock),
+                    color=DANGER if out else None,
+                    align=ALIGN_RIGHT,
+                ),
+            )
+            self.tbl_suggestions.setItem(row, 3, money_cell(product.sale_price))
+        self.tbl_suggestions.selectRow(0)
+        self._suggestions_box.setVisible(True)
+        self._splitter.setSizes([190, 450])
+
+    def _pick_suggestion(self, index) -> None:
+        self._add(self._suggestions[index.row()])
+
+    def _pick_current(self) -> None:
+        row = self.tbl_suggestions.selected_row() or 0
+        if 0 <= row < len(self._suggestions):
+            self._add(self._suggestions[row])
+
+    def _quick_create(self, initial_name: str = "") -> None:
+        dialog = QuickProductDialog(initial_name=initial_name, parent=self)
+        try:
+            if dialog.exec() != QDialog.Accepted or dialog.created is None:
+                self.txt_scan.reset()
+                return
+        except PermissionDenied as exc:
+            warn(self, "Sin permiso", str(exc))
+            return
+        self._add(dialog.created)
+
+    # ── Carrito ──────────────────────────────────────────────────────────
+
+    def _add(self, product: ProductRow, quantity: float = 1.0) -> None:
+        if product.stock <= 0:
+            if not confirm(
+                self,
+                "Sin existencia",
+                f"{product.name} aparece agotado en el sistema.\n\n"
+                "¿Lo vendes de todos modos?",
+            ):
+                self.txt_scan.reset()
+                return
+        self.cart.add(product, quantity)
+        self._suggestions_box.setVisible(False)
+        self._splitter.setSizes([0, 600])
+        self.txt_scan.reset()
+        self._refresh_cart()
+
+    def _edit_quantity(self, row: int, column: int) -> None:
+        if column != COL_QTY or row >= len(self.cart.lines):
+            return
+        line = self.cart.lines[row]
+        quantity, accepted = QInputDialog.getDouble(
+            self, "Cantidad", f"¿Cuántos {line.name}?", line.quantity, 0.001, 9999, 3
+        )
+        if accepted:
+            self.cart.set_quantity(row, quantity)
+            self._refresh_cart()
+
+    def _remove_selected(self) -> None:
+        row = self.tbl_cart.selected_row()
+        if row is not None:
+            self.cart.remove(row)
+            self._refresh_cart()
+
+    def _clear_cart(self) -> None:
+        if self.cart.is_empty():
+            return
+        if confirm(self, "Limpiar carrito", "¿Vaciar este ticket?", dangerous=True):
+            self.cart.clear()
+            self._refresh_cart()
+
+    def _refresh_cart(self) -> None:
+        lines = self.cart.lines
+        self.tbl_cart.set_row_count(len(lines))
+        for row, line in enumerate(lines):
+            button = IconButton("✕", f"Quitar {line.name}", variant="ghost")
+            button.setStyleSheet(f"color:{DANGER};")
+            button.clicked.connect(
+                lambda _checked=False, index=row: self._delete_row(index)
+            )
+            self.tbl_cart.setCellWidget(row, COL_DELETE, button)
+
+            self.tbl_cart.setItem(row, COL_CODE, cell(line.barcode))
+            self.tbl_cart.setItem(row, COL_NAME, cell(line.name))
+            self.tbl_cart.setItem(row, COL_PRICE, money_cell(line.price))
+            self.tbl_cart.setItem(
+                row,
+                COL_QTY,
+                cell(f"{line.quantity:g}", bold=True, align=ALIGN_CENTER,
+                     tooltip="Doble clic para cambiar la cantidad"),
+            )
+            self.tbl_cart.setItem(
+                row, COL_SUBTOTAL, money_cell(line.subtotal, bold=True)
+            )
+
+        count = self.cart.item_count
+        self.lbl_items.setText(f"{fmt_qty(count)} artículo{'s' if count != 1 else ''}")
+        self.lbl_total.setText(fmt_money(self.cart.total))
+        self.btn_pay.setEnabled(not self.cart.is_empty())
+        self.cart_changed.emit(not self.cart.is_empty())
+
+    def _delete_row(self, row: int) -> None:
+        self.cart.remove(row)
+        self._refresh_cart()
+
+    # ── Cobro ────────────────────────────────────────────────────────────
+
+    def checkout(self) -> None:
+        if self.cart.is_empty():
+            inform(self, "Carrito vacío", "Agrega artículos antes de cobrar.")
+            return
+
+        dialog = PaymentDialog(self.cart.total, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        method, paid, customer = dialog.get_values()
+
+        try:
+            result = sales_service.checkout(
+                self.cart, method, paid, customer, register=self.number
+            )
+        except (SaleError, PermissionDenied) as exc:
+            warn(self, "No se pudo cobrar", str(exc))
+            return
+        except Exception as exc:
+            logger.exception("Error registrando la venta")
+            error(self, "Error", str(exc))
+            return
+
+        message = f"Total: {fmt_money(result.total)}\n"
+        if result.method == "efectivo":
+            message += (
+                f"Pagó: {fmt_money(result.paid)}\n"
+                f"CAMBIO: {fmt_money(result.change)}"
+            )
+        inform(self, "✅ Cobro exitoso", message)
+
+        self.cart.clear()
+        self._refresh_cart()
+        self.txt_scan.reset()
+        self.sale_completed.emit()
+
+    def focus_input(self) -> None:
+        self.txt_scan.setFocus()
+
+
+class POSView(BaseView):
+    """Contenedor de los cuatro tickets."""
+
+    title = None
+    required_permission = "vender"
+
+    def __init__(self, on_sale_done=None, parent=None):
+        super().__init__(parent)
+        self.on_sale_done = on_sale_done
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(SPACE[4], SPACE[3], SPACE[4], SPACE[4])
+        layout.setSpacing(0)
+
+        self.tabs = QTabWidget()
+        self.tabs.setTabPosition(QTabWidget.North)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+        self.sale_tabs: list[SaleTab] = []
+        self._busy = [False] * CART_COUNT
+        for number in range(1, CART_COUNT + 1):
+            tab = SaleTab(number)
+            if on_sale_done is not None:
+                tab.sale_completed.connect(on_sale_done)
+            tab.sale_completed.connect(lambda i=number - 1: self._mark_busy(i, False))
+            tab.cart_changed.connect(
+                lambda busy, i=number - 1: self._mark_busy(i, busy)
+            )
+            self.sale_tabs.append(tab)
+            self.tabs.addTab(tab, f"Cliente {number}")
+
+        layout.addWidget(self.tabs)
+
+        # F1–F4 saltan de cliente; F12 cobra el activo.
+        for index in range(CART_COUNT):
+            QShortcut(
+                QKeySequence(f"F{index + 1}"),
+                self,
+                lambda i=index: self.tabs.setCurrentIndex(i),
+            )
+        QShortcut(QKeySequence("F12"), self, self._checkout_current)
+        QShortcut(QKeySequence("F2"), self, self._quick_create_current)
+
+    def _mark_busy(self, index: int, busy: bool) -> None:
+        """Marca los tickets que tienen artículos.
+
+        Con cuatro clientes a la vez, cobrar el ticket equivocado es el error
+        más caro que puede cometer el cajero.
+
+        La marca es por pestaña, no por QSS: una propiedad dinámica en el
+        QTabBar aplica a *todas* las pestañas a la vez, que fue justo el bug —
+        se pintaban las cuatro como ocupadas.
+        """
+        self._busy[index] = busy
+        bar = self.tabs.tabBar()
+        prefix = self._tab_prefix(index)
+        bar.setTabText(index, f"{prefix}  •" if busy else prefix)
+        bar.setTabTextColor(index, QColor(ACCENT_500) if busy else QColor())
+        bar.setTabToolTip(
+            index,
+            f"{prefix}: ticket con artículos sin cobrar" if busy else f"{prefix}: vacío",
+        )
+
+    def _tab_prefix(self, index: int) -> str:
+        compact = self.breakpoint.name == "compacto"
+        return f"{index + 1}" if compact else f"Cliente {index + 1}"
+
+    def _on_tab_changed(self, index: int) -> None:
+        if 0 <= index < len(self.sale_tabs):
+            self.sale_tabs[index].focus_input()
+
+    def _current(self) -> SaleTab | None:
+        widget = self.tabs.currentWidget()
+        return widget if isinstance(widget, SaleTab) else None
+
+    def _checkout_current(self) -> None:
+        tab = self._current()
+        if tab is not None:
+            tab.checkout()
+
+    def _quick_create_current(self) -> None:
+        tab = self._current()
+        if tab is not None:
+            tab._quick_create()
+
+    def refresh(self) -> None:
+        tab = self._current()
+        if tab is not None:
+            tab.focus_input()
+
+    def on_breakpoint_changed(
+        self, breakpoint: Breakpoint, previous: Breakpoint | None
+    ) -> None:
+        """En pantalla angosta, los tickets se numeran en vez de nombrarse."""
+        for index in range(len(self.sale_tabs)):
+            self._mark_busy(index, self._busy[index])

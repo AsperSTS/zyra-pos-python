@@ -1,0 +1,67 @@
+"""Fixtures compartidas.
+
+Cada test corre contra una base SQLite temporal: `reset_db` reemplaza el
+singleton, así que nada toca la base real del usuario.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from zyra.config.settings import reload_settings
+from zyra.data.database import reset_db
+from zyra.services import auth_service
+
+
+@pytest.fixture(autouse=True)
+def _clean_session():
+    """Ninguna prueba hereda la sesión de la anterior."""
+    auth_service.logout()
+    yield
+    auth_service.logout()
+
+
+@pytest.fixture()
+def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZYRA_DATA_DIR", str(tmp_path))
+    # `get_settings()` está cacheado con lru_cache y recuerda la ruta del
+    # archivo. Sin limpiarlo, una prueba leería los ajustes de la anterior.
+    reload_settings()
+    manager = reset_db(f"sqlite:///{tmp_path / 'test.db'}")
+    yield manager
+    manager.dispose()
+
+
+@pytest.fixture()
+def as_admin(db):
+    """Sesión de administrador: puede todo."""
+    auth_service.ensure_default_admin()
+    return auth_service.login("ADMIN", "1234")
+
+
+@pytest.fixture()
+def catalog(as_admin):
+    """Dos productos con costo conocido, para verificar utilidades."""
+    from zyra.services import catalog_service
+
+    catalog_service.create_product(
+        {
+            "barcode": "1001",
+            "name": "REFRESCO",
+            "sale_price": 20.0,
+            "cost_price": 12.0,
+            "stock": 10.0,
+            "stock_min": 3.0,
+        }
+    )
+    catalog_service.create_product(
+        {
+            "barcode": "1002",
+            "name": "GALLETAS",
+            "sale_price": 15.0,
+            "cost_price": 9.0,
+            "stock": 2.0,
+            "stock_min": 5.0,
+        }
+    )
+    return catalog_service

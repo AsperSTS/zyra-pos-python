@@ -1,0 +1,84 @@
+"""Ajustes persistentes del negocio (settings.json en la carpeta de datos)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+from zyra.config.paths import data_dir
+
+SETTINGS_FILENAME = "settings.json"
+
+
+@dataclass
+class Settings:
+    """Preferencias del usuario. Todo tiene default: nunca bloquea el arranque."""
+
+    business_name: str = "Mi Negocio"
+    currency_symbol: str = "$"
+    tax_rate: float = 0.0
+    receipt_footer: str = "¡Gracias por su compra!"
+    dashboard_refresh_seconds: int = 60
+    low_stock_default: int = 5
+    seed_demo_data: bool = False
+    printer_name: str = ""
+
+    #: Respaldo automático al cerrar la app, y cuántos conservar.
+    auto_backup: bool = True
+    auto_backup_keep: int = 10
+    #: Minutos de inactividad antes de pedir el PIN de nuevo. 0 lo desactiva.
+    #: 15 min es el equilibrio: cubre el rato que el cajero deja la caja sola
+    #: sin exigir el PIN cada vez que atiende a alguien.
+    session_timeout_minutes: int = 15
+
+    _path: Path | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> Settings:
+        path = path or (data_dir() / SETTINGS_FILENAME)
+        if not path.exists():
+            instance = cls()
+            instance._path = path
+            instance.save()
+            return instance
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            raw = {}
+        known = {f for f in cls.__dataclass_fields__ if not f.startswith("_")}
+        instance = cls(**{k: v for k, v in raw.items() if k in known})
+        instance._path = path
+        return instance
+
+    def save(self, path: Path | None = None) -> None:
+        """Escribe el archivo. `path` explícito gana sobre el recordado.
+
+        Hace falta poder forzar la ruta porque `_path` se fija al cargar y la
+        carpeta de datos puede cambiar después (modo portable, restauración de
+        un respaldo, pruebas). Sin el parámetro, se guardaría en la carpeta
+        vieja sin avisar.
+        """
+        target = path or self._path or (data_dir() / SETTINGS_FILENAME)
+        payload = {k: v for k, v in asdict(self).items() if not k.startswith("_")}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        self._path = target
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings.load()
+
+
+def reload_settings() -> Settings:
+    """Relee `settings.json` desde disco.
+
+    Necesario tras restaurar un respaldo: el archivo cambió por debajo y la
+    caché de `get_settings()` seguiría sirviendo el nombre del negocio viejo.
+    """
+    get_settings.cache_clear()
+    return get_settings()
