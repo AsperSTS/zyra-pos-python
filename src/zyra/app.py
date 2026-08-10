@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     log_environment()
 
     from PySide6.QtGui import QFont, QIcon
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QDialog
 
     from zyra.config.paths import resource_path
     from zyra.config.settings import get_settings
@@ -106,7 +106,10 @@ def main(argv: list[str] | None = None) -> int:
     # lo que pasa en un cambio de turno.
     while True:
         login = LoginDialog()
-        if login.exec() != login.Accepted or login.session is None:
+        # `QDialog.DialogCode.Accepted`, no `login.Accepted`: en PySide6 el
+        # valor vive en el enum de la clase. Por la instancia funciona en
+        # runtime, pero el analizador estático no puede verlo.
+        if login.exec() != QDialog.DialogCode.Accepted or login.session is None:
             logger.info("Acceso cancelado. Saliendo.")
             return 0
 

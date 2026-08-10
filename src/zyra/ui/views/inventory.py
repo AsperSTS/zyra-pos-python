@@ -178,7 +178,7 @@ class InventoryView(BaseView):
 
     def _create(self) -> None:
         dialog = ProductDialog(parent=self)
-        if dialog.exec() != QDialog.Accepted:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         data = dialog.get_data()
         if data is None:
@@ -204,7 +204,7 @@ class InventoryView(BaseView):
             return
 
         dialog = ProductDialog(product=product, parent=self)
-        if dialog.exec() != QDialog.Accepted:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         data = dialog.get_data()
         if data is None:

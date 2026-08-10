@@ -220,7 +220,7 @@ class LoansView(BaseView):
         if loan is None:
             return
         dialog = AbonoDialog(loan, self)
-        if dialog.exec() != QDialog.Accepted:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
             loans_service.register_payment(loan.id, dialog.get_amount())

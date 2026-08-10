@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/Users/asper/miniforge3/envs/zyra_314/bin/graphify hook-guard search"
+            "command": "/Users/asper/miniforge3/envs/zyra_312_dev/bin/graphify hook-guard search"
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/Users/asper/miniforge3/envs/zyra_314/bin/graphify hook-guard read"
+            "command": "/Users/asper/miniforge3/envs/zyra_312_dev/bin/graphify hook-guard read"
           }
         ]
       }

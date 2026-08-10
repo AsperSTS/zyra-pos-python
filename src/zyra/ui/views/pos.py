@@ -266,7 +266,7 @@ class SaleTab(QWidget):
     def _quick_create(self, initial_name: str = "") -> None:
         dialog = QuickProductDialog(initial_name=initial_name, parent=self)
         try:
-            if dialog.exec() != QDialog.Accepted or dialog.created is None:
+            if dialog.exec() != QDialog.DialogCode.Accepted or dialog.created is None:
                 self.txt_scan.reset()
                 return
         except PermissionDenied as exc:
@@ -358,7 +358,7 @@ class SaleTab(QWidget):
             return
 
         dialog = PaymentDialog(self.cart.total, self)
-        if dialog.exec() != QDialog.Accepted:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         method, paid, customer = dialog.get_values()
 

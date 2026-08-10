@@ -60,6 +60,16 @@ conda activate zyra_312_dev
 
 Python **3.12**, entorno conda `zyra_312_dev`.
 
+El script instala el proyecto en modo editable (`pip install -e .`). Ese paso
+importa: `zyra` vive en `src/`, así que **sin él, ejecutar `app.py` por su ruta
+falla con `ModuleNotFoundError: No module named 'zyra'`**. Si te pasa, es que el
+entorno se creó antes de que existiera `pyproject.toml`:
+
+```bash
+conda activate zyra_312_dev
+pip install -e ".[migration,build,dev]"
+```
+
 ---
 
 ## Correr
