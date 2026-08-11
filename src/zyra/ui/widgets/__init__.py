@@ -30,6 +30,7 @@ from zyra.ui.widgets.inputs import (
     UpperCombo,
     UpperLineEdit,
 )
+from zyra.ui.widgets.shortcut_bar import ShortcutBar, ShortcutChip
 from zyra.ui.widgets.tables import StyledTable, TableWithEmptyState
 
 __all__ = [
@@ -59,6 +60,9 @@ __all__ = [
     "PinInput",
     "StyledCombo",
     "UpperCombo",
+    # atajos
+    "ShortcutBar",
+    "ShortcutChip",
     # tablas
     "StyledTable",
     "TableWithEmptyState",

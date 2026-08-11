@@ -15,6 +15,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from zyra.config.shortcuts import (
+    ACTION_CANCEL_SALE,
+    ACTION_CHECKOUT,
+    ACTION_COMMON_PRODUCT,
+    ACTION_HELP,
+    ACTION_SEARCH_PRODUCT,
+    BY_ACTION,
+    EXTRA_SHORTCUTS,
+    SHORTCUTS,
+    allowed_shortcuts,
+    key_for,
+)
 from zyra.config.theme import (
     ACCENT_500,
     DANGER,
@@ -46,6 +58,7 @@ from zyra.ui.widgets import (
     IconButton,
     ScanLineEdit,
     SecondaryButton,
+    ShortcutBar,
     StyledTable,
     TableWithEmptyState,
 )
@@ -114,7 +127,7 @@ class SaleTab(QWidget):
 
         self.btn_quick = SecondaryButton("Sin código", "🏷")
         self.btn_quick.setToolTip(
-            "Dar de alta algo que no está en el sistema (F2)"
+            f"Dar de alta algo que no está en el sistema ({key_for(ACTION_COMMON_PRODUCT)})"
         )
         self.btn_quick.clicked.connect(self._quick_create)
 
@@ -182,7 +195,7 @@ class SaleTab(QWidget):
         self.lbl_total = label(fmt_money(0), role="total")
         totals.addWidget(self.lbl_total)
 
-        self.btn_pay = BigActionButton("COBRAR", "F12")
+        self.btn_pay = BigActionButton("COBRAR", key_for(ACTION_CHECKOUT))
         self.btn_pay.clicked.connect(self.checkout)
 
         row.addWidget(btn_clear)
@@ -424,15 +437,88 @@ class POSView(BaseView):
 
         layout.addWidget(self.tabs)
 
-        # F1–F4 saltan de cliente; F12 cobra el activo.
-        for index in range(CART_COUNT):
+        layout.addWidget(self._build_shortcut_bar())
+        self._install_shortcuts()
+
+    def _build_shortcut_bar(self) -> ShortcutBar:
+        bar = ShortcutBar()
+        bar.activated.connect(self._run_action)
+        self.shortcut_bar = bar
+        return bar
+
+    def _install_shortcuts(self) -> None:
+        """Cablea las teclas contra el mapa de `config/shortcuts.py`.
+
+        Ni una tecla escrita a mano aquí: cambiar F4 por F6 es tocar el mapa,
+        no buscar literales por las vistas.
+        """
+        for shortcut in SHORTCUTS + EXTRA_SHORTCUTS:
             QShortcut(
-                QKeySequence(f"F{index + 1}"),
+                QKeySequence(shortcut.key),
                 self,
-                lambda i=index: self.tabs.setCurrentIndex(i),
+                lambda action=shortcut.action: self._run_action(action),
             )
-        QShortcut(QKeySequence("F12"), self, self._checkout_current)
-        QShortcut(QKeySequence("F2"), self, self._quick_create_current)
+
+    def _run_action(self, action: str) -> None:
+        """Ejecuta la acción de un atajo, si el rol la tiene permitida."""
+        from zyra.services import auth_service
+
+        shortcut = BY_ACTION.get(action)
+        if shortcut and shortcut.permission and not auth_service.can(shortcut.permission):
+            warn(
+                self,
+                "Sin permiso",
+                f"Tu rol no puede usar {shortcut.key} ({shortcut.label}).",
+            )
+            return
+
+        handler = self._handlers().get(action)
+        if handler is None:
+            # Un atajo declarado sin implementación todavía. Se avisa en vez de
+            # no hacer nada, que se leería como que la tecla está rota.
+            logger.debug(f"Atajo sin implementar: {action}")
+            inform(
+                self,
+                "Todavía no disponible",
+                f"{shortcut.label if shortcut else action} aún no está listo.",
+            )
+            return
+        handler()
+
+    def _handlers(self) -> dict:
+        """Acción → qué hacer. Lo que aún no existe simplemente no está aquí."""
+        handlers = {
+            ACTION_CHECKOUT: self._checkout_current,
+            ACTION_COMMON_PRODUCT: self._quick_create_current,
+            ACTION_SEARCH_PRODUCT: self._focus_search,
+            ACTION_CANCEL_SALE: self._cancel_current,
+            ACTION_HELP: self._show_help,
+        }
+        for index in range(CART_COUNT):
+            handlers[f"ticket_{index + 1}"] = (
+                lambda i=index: self.tabs.setCurrentIndex(i)
+            )
+        return handlers
+
+    def _focus_search(self) -> None:
+        tab = self._current()
+        if tab is not None:
+            tab.txt_scan.setFocus()
+            tab.txt_scan.selectAll()
+
+    def _cancel_current(self) -> None:
+        tab = self._current()
+        if tab is not None:
+            tab._clear_cart()
+
+    def _show_help(self) -> None:
+        from zyra.services import auth_service
+
+        lineas = [
+            f"{s.key:<5} {s.label} — {s.hint}"
+            for s in allowed_shortcuts(auth_service.can)
+        ]
+        inform(self, "Atajos de teclado", "\n".join(lineas))
 
     def _mark_busy(self, index: int, busy: bool) -> None:
         """Marca los tickets que tienen artículos.
