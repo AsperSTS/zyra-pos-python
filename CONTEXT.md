@@ -35,7 +35,8 @@ papelerías. Pago único, licencia de por vida. Compite con Eleventa, y poder
 | Respaldo/restauración portable | ✅ `.zyrabak` con checksum y CLI |
 | Auditoría, bloqueo y expiración | ✅ |
 | Rendimiento | ✅ Catálogo 5× más rápido, N+1 eliminados |
-| Pruebas | ✅ 107 |
+| Migración automática de esquema | ✅ Con respaldo previo, probada sobre una base real |
+| Pruebas | ✅ 206 |
 | **Impresión de códigos en PDF** | ❌ **No implementada** |
 | Impresión de tickets | ❌ No implementada |
 
@@ -339,9 +340,11 @@ recupera con un unzip + decompilador, lo que importa en una app de pago único.
 - Pantalla de gestión de usuarios (el servicio existe; falta la UI).
 
 **Técnico**
-- Sin migraciones de esquema (Alembic). `create_all` sólo crea lo que falta;
-  cambiar una columna existente requiere intervención manual. **Es lo que hay
-  que resolver antes de la primera instalación en un cliente real.**
+- Las migraciones de esquema son propias, no Alembic. `zyra/data/migrations.py`
+  compara el modelo contra la base al abrir y aplica tablas, columnas e índices
+  que falten, con respaldo previo. **No** cambia tipos, renombra ni borra: eso
+  se reporta para que lo decida un humano. Alcanza mientras el esquema sólo
+  crezca, que es lo que ha pasado; el día que haya que convertir datos, Alembic.
 - La pantalla de bitácora no existe: el servicio se consulta desde código.
 - Respaldo en la nube no implementado; `StorageBackend` deja el hueco listo.
 - Sin pruebas de UI (`pytest-qt` instalado pero sin usar).

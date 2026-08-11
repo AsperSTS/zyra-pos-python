@@ -126,7 +126,7 @@ Detalle: **[docs/MIGRACION_ELEVENTA.md](docs/MIGRACION_ELEVENTA.md)**
 ## Desarrollo
 
 ```bash
-pytest                                  # 107 pruebas, sin pantalla
+pytest                                  # 206 pruebas, sin pantalla
 ruff check src/zyra tests build
 graphify update .                       # tras modificar código
 ```

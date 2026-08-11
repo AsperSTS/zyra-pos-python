@@ -122,6 +122,35 @@ def cmd_status(args) -> int:
     return 0 if stats["sana"] else 1
 
 
+def cmd_schema(args) -> int:
+    """Diagnóstico del esquema. Para cuando la app no abre por una columna."""
+    from zyra.data.database import get_db
+    from zyra.data.migrations import schema_diff
+
+    diferencias = schema_diff(get_db().engine)
+    pendiente = (
+        diferencias["tablas"] + diferencias["columnas"] + diferencias["indices"]
+    )
+
+    if not pendiente:
+        print("El esquema está al día.")
+    else:
+        print("Falta aplicar:")
+        for tabla in diferencias["tablas"]:
+            print(f"  tabla   {tabla}")
+        for columna in diferencias["columnas"]:
+            print(f"  columna {columna}")
+        for indice in diferencias["indices"]:
+            print(f"  índice  {indice}")
+        print("\nSe aplica solo al abrir la app.")
+
+    if diferencias["revisar"]:
+        print("\nRequiere revisión manual:")
+        for aviso in diferencias["revisar"]:
+            print(f"  {aviso}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zyra-backup", description="Respaldos de Zyra"
@@ -151,6 +180,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     estado = sub.add_parser("estado", help="Tamaño, contenido y salud")
     estado.set_defaults(func=cmd_status)
+
+    esquema = sub.add_parser("esquema", help="Qué le falta al esquema de la base")
+    esquema.set_defaults(func=cmd_schema)
 
     return parser
 

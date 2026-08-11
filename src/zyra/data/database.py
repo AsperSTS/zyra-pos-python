@@ -39,7 +39,15 @@ class DatabaseManager:
         if self.url.startswith("sqlite"):
             _enable_sqlite_pragmas(self.engine)
         self.Session = sessionmaker(bind=self.engine, future=True, expire_on_commit=False)
-        Base.metadata.create_all(self.engine)
+
+        # `create_all` sola no basta: crea tablas que falten pero nunca
+        # columnas que falten en una tabla que ya existe. Sin esto, cualquier
+        # versión que agregue un campo revienta al abrir la base de la versión
+        # anterior — con el historial del cliente adentro.
+        from zyra.data.migrations import sync_schema
+
+        self.schema_report = sync_schema(self.engine)
+
         logger.debug(f"Base de datos lista: {self.url}")
 
     def get_session(self) -> Session:
