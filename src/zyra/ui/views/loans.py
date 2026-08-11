@@ -1,197 +1,262 @@
-"""Libreta de fiados: alta rápida, abonos e historial."""
+"""Créditos: fiados sueltos y pagos a plazos, con seguimiento."""
 
 from __future__ import annotations
 
 from loguru import logger
-from PySide6.QtWidgets import (
-    QDialog,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QTabWidget,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QTabWidget, QVBoxLayout, QWidget
 
-from zyra.config.theme import (
-    COLOR_BG,
-    COLOR_DANGER,
-    COLOR_PRIMARY,
-    COLOR_TEXT_MUTED,
-    COLOR_WARNING,
-    COLOR_WHITE,
-)
+from zyra.config.theme import ACCENT_500, DANGER, SPACE, SUCCESS, WARNING
 from zyra.core.formatting import fmt_money
 from zyra.services import loans_service
 from zyra.services.loans_service import LoanError, LoanRow
-from zyra.ui.dialogs import AbonoDialog
-from zyra.ui.helpers import cell, confirm, error, warn
+from zyra.ui.dialogs import AbonoDialog, CreditDialog, ScheduleDialog
+from zyra.ui.helpers import ALIGN_RIGHT, cell, confirm, error, label, money_cell, warn
+from zyra.ui.responsive import ResponsiveGrid
 from zyra.ui.views.base import BaseView
-from zyra.ui.widgets import FormInput, PrimaryButton, SectionCard, StyledTable
+from zyra.ui.widgets import (
+    Card,
+    FormInput,
+    KPICard,
+    MoneyInput,
+    PrimaryButton,
+    SecondaryButton,
+    TableWithEmptyState,
+    UpperLineEdit,
+)
 
 WARN_DAYS = 7
 DANGER_DAYS = 14
 
 
 class LoansView(BaseView):
-    title = "Libreta de Fiados"
+    title = "Créditos"
+    subtitle = "Fiados y pagos a plazos"
 
     def __init__(self, on_change=None, parent=None):
         super().__init__(parent)
         self.on_change = on_change
-        self._pending: list[LoanRow] = []
+        self._current: list[LoanRow] = []
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
+        layout = self.build_root()
+        header = self.build_header(layout)
 
-        self.build_header(layout)
-        layout.addWidget(self._build_form())
-        layout.addWidget(self._build_tabs())
+        btn_credit = PrimaryButton("Crédito a plazos", "📅", variant="dark")
+        btn_credit.setToolTip("Un artículo que se paga en abonos con fecha")
+        btn_credit.clicked.connect(self.new_credit)
+        header.addWidget(btn_credit)
 
-        self.refresh()
+        self.metrics = ResponsiveGrid(min_item_width=200)
+        layout.addWidget(self.metrics)
+
+        layout.addWidget(self._build_quick_form())
+        layout.addWidget(self._build_tabs(), 1)
 
     # ── Construcción ─────────────────────────────────────────────────────
 
-    def _build_form(self) -> SectionCard:
-        card = SectionCard("Anotar nuevo fiado")
-        grid = QGridLayout()
-        grid.setSpacing(10)
+    def _build_quick_form(self) -> Card:
+        """Anotar un fiado suelto. Lo más común, así que va a la mano."""
+        card = Card()
+        row = QHBoxLayout(card)
+        row.setContentsMargins(SPACE[4], SPACE[3], SPACE[4], SPACE[3])
+        row.setSpacing(SPACE[3])
 
-        self.inp_name = FormInput("Nombre del cliente")
-        self.inp_phone = FormInput("Teléfono (opcional)")
-        self.inp_amount = FormInput("Monto ($)")
-        self.inp_notes = FormInput("Qué se llevó / notas")
+        self.inp_name = UpperLineEdit("NOMBRE DEL CLIENTE")
+        self.inp_phone = FormInput("Teléfono")
+        self.inp_phone.setMaximumWidth(150)
+        self.inp_amount = MoneyInput()
+        self.inp_amount.setMaximumWidth(140)
+        self.inp_notes = FormInput("Qué se llevó")
 
-        for column, (text, widget) in enumerate(
-            [
-                ("Cliente:", self.inp_name),
-                ("Teléfono:", self.inp_phone),
-            ]
-        ):
-            grid.addWidget(_field_label(text), 0, column * 2)
-            grid.addWidget(widget, 0, column * 2 + 1)
-
-        for column, (text, widget) in enumerate(
-            [
-                ("Monto:", self.inp_amount),
-                ("Notas:", self.inp_notes),
-            ]
-        ):
-            grid.addWidget(_field_label(text), 1, column * 2)
-            grid.addWidget(widget, 1, column * 2 + 1)
-
-        btn_add = PrimaryButton("Anotar Fiado", "📝")
-        btn_add.setFixedHeight(42)
+        btn_add = PrimaryButton("Anotar fiado", "📝")
         btn_add.clicked.connect(self._add_loan)
-        grid.addWidget(btn_add, 2, 3)
+        for field in (self.inp_amount, self.inp_notes):
+            field.returnPressed.connect(self._add_loan)
 
-        self.inp_amount.returnPressed.connect(self._add_loan)
-        self.inp_notes.returnPressed.connect(self._add_loan)
-
-        card.content_layout().addLayout(grid)
+        row.addWidget(label("Fiado rápido:", role="caption"))
+        row.addWidget(self.inp_name, 2)
+        row.addWidget(self.inp_phone)
+        row.addWidget(self.inp_amount)
+        row.addWidget(self.inp_notes, 2)
+        row.addWidget(btn_add)
         return card
 
     def _build_tabs(self) -> QTabWidget:
         tabs = QTabWidget()
-        tabs.setStyleSheet(
-            f"""
-            QTabWidget::pane {{ border:none; }}
-            QTabBar::tab {{
-                background:{COLOR_BG}; color:{COLOR_TEXT_MUTED};
-                padding:8px 20px; border-radius:6px 6px 0 0; font-weight:600;
-            }}
-            QTabBar::tab:selected {{ background:{COLOR_PRIMARY}; color:{COLOR_WHITE}; }}
-            """
-        )
-        tabs.addTab(self._build_pending_tab(), "⏳ Pendientes")
-        tabs.addTab(self._build_history_tab(), "✅ Historial Pagados")
+        tabs.addTab(self._build_list_tab("pending"), "Pendientes")
+        tabs.addTab(self._build_list_tab("overdue"), "Vencidos")
+        tabs.addTab(self._build_list_tab("soon"), "Por vencer")
+        tabs.addTab(self._build_list_tab("paid"), "Pagados")
+        tabs.currentChanged.connect(lambda _: self.refresh())
+        self.tabs = tabs
         return tabs
 
-    def _build_pending_tab(self) -> QWidget:
+    def _build_list_tab(self, key: str) -> QWidget:
         widget = QWidget()
-        widget.setStyleSheet("background:transparent;")
         layout = QVBoxLayout(widget)
-        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setContentsMargins(0, SPACE[3], 0, 0)
 
-        self.tbl_pending = StyledTable(
-            ["ID", "CLIENTE", "TELÉFONO", "TOTAL", "ABONADO", "PENDIENTE", "DÍAS"],
+        vacio = {
+            "pending": ("Nadie te debe nada", "Los fiados y créditos aparecen aquí."),
+            "overdue": ("Nadie está atrasado", "Todos los créditos van al corriente."),
+            "soon": ("Nada vence pronto", "Aquí verás lo que toca cobrar esta semana."),
+            "paid": ("Todavía no hay liquidados", "Los créditos pagados quedan aquí."),
+        }[key]
+
+        tabla = TableWithEmptyState(
+            ["CLIENTE", "QUÉ SE LLEVÓ", "PLAZO", "TOTAL", "ABONADO", "DEBE", "ESTADO"],
+            empty_icon="📒",
+            empty_title=vacio[0],
+            empty_hint=vacio[1],
             stretch_column=1,
+            numeric_columns=(3, 4, 5),
         )
-        self.tbl_pending.cellDoubleClicked.connect(lambda *_: self._register_payment())
-        layout.addWidget(self.tbl_pending)
+        tabla.table.cellDoubleClicked.connect(lambda *_: self.show_detail())
+        layout.addWidget(tabla)
 
-        actions = QHBoxLayout()
-        btn_payment = PrimaryButton("Registrar Abono", "💵")
-        btn_payment.clicked.connect(self._register_payment)
-        btn_paid = PrimaryButton("Marcar Pagado", "✅", variant="success")
-        btn_paid.clicked.connect(self._mark_paid)
-        actions.addStretch()
-        actions.addWidget(btn_payment)
-        actions.addWidget(btn_paid)
-        layout.addLayout(actions)
-        return widget
+        if key != "paid":
+            actions = QHBoxLayout()
+            actions.addStretch()
+            btn_detail = SecondaryButton("Ver detalle", "🔍")
+            btn_detail.clicked.connect(self.show_detail)
+            btn_payment = PrimaryButton("Registrar abono", "💵")
+            btn_payment.clicked.connect(self.register_payment)
+            btn_paid = PrimaryButton("Marcar pagado", "✅", variant="success")
+            btn_paid.clicked.connect(self.mark_paid)
+            for button in (btn_detail, btn_payment, btn_paid):
+                actions.addWidget(button)
+            layout.addLayout(actions)
 
-    def _build_history_tab(self) -> QWidget:
-        widget = QWidget()
-        widget.setStyleSheet("background:transparent;")
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(0, 8, 0, 0)
-
-        self.tbl_history = StyledTable(
-            ["ID", "CLIENTE", "TOTAL", "FECHA", "NOTAS"], stretch_column=1
-        )
-        layout.addWidget(self.tbl_history)
+        setattr(self, f"tbl_{key}", tabla)
         return widget
 
     # ── Datos ────────────────────────────────────────────────────────────
 
     def refresh(self) -> None:
-        self._pending = loans_service.list_pending()
-        self.tbl_pending.setRowCount(len(self._pending))
-        for row, loan in enumerate(self._pending):
-            self.tbl_pending.setItem(row, 0, cell(str(loan.id)))
-            self.tbl_pending.setItem(row, 1, cell(loan.customer_name))
-            self.tbl_pending.setItem(row, 2, cell(loan.phone or "—"))
-            self.tbl_pending.setItem(row, 3, cell(fmt_money(loan.amount)))
-            self.tbl_pending.setItem(row, 4, cell(fmt_money(loan.amount_paid)))
-            self.tbl_pending.setItem(
-                row, 5, cell(fmt_money(loan.pending), color=COLOR_DANGER, bold=True)
-            )
-            self.tbl_pending.setItem(
-                row, 6, cell(f"{loan.days_old}d", color=_age_color(loan.days_old))
-            )
+        self._render_metrics()
+        self._render_table("pending", loans_service.list_pending())
+        self._render_table("overdue", loans_service.list_overdue())
+        self._render_table("soon", loans_service.list_due_soon())
+        self._render_table("paid", loans_service.list_paid())
 
-        history = loans_service.list_paid()
-        self.tbl_history.setRowCount(len(history))
-        for row, loan in enumerate(history):
-            self.tbl_history.setItem(row, 0, cell(str(loan.id)))
-            self.tbl_history.setItem(row, 1, cell(loan.customer_name))
-            self.tbl_history.setItem(row, 2, cell(fmt_money(loan.amount)))
-            self.tbl_history.setItem(
-                row,
-                3,
-                cell(loan.date_paid.strftime("%d/%m/%Y") if loan.date_paid else "—"),
-            )
-            self.tbl_history.setItem(row, 4, cell(loan.notes))
+    def _render_metrics(self) -> None:
+        resumen = loans_service.summary()
+        self.metrics.set_widgets(
+            [
+                KPICard(
+                    "Te deben", fmt_money(resumen.total_pending), "📒", ACCENT_500,
+                    f"{resumen.active_count} créditos",
+                ),
+                KPICard(
+                    "Vencido", fmt_money(resumen.overdue_amount), "⚠️",
+                    DANGER if resumen.overdue_count else SUCCESS,
+                    f"{resumen.overdue_count} atrasados",
+                ),
+                KPICard(
+                    "Vence esta semana", str(resumen.due_soon_count), "📅", WARNING,
+                    "recuérdales antes",
+                ),
+                KPICard("A plazos", str(resumen.fixed_term_count), "🗓", ACCENT_500),
+            ]
+        )
 
-    def _notify_change(self) -> None:
+    def _render_table(self, key: str, rows: list[LoanRow]) -> None:
+        tabla = getattr(self, f"tbl_{key}")
+        setattr(self, f"_rows_{key}", rows)
+        tabla.set_row_count(len(rows))
+
+        for row, prestamo in enumerate(rows):
+            if prestamo.is_paid:
+                estado, color = "PAGADO", SUCCESS
+            elif prestamo.is_overdue:
+                estado = f"VENCIDO {prestamo.days_overdue}D"
+                color = DANGER
+            elif prestamo.next_due_date is not None:
+                estado = f"VENCE {prestamo.next_due_date:%d/%m}"
+                color = WARNING
+            else:
+                estado = f"{prestamo.days_old}D"
+                color = _age_color(prestamo.days_old)
+
+            tabla.setItem(row, 0, cell(prestamo.customer_name, bold=True))
+            tabla.setItem(row, 1, cell(prestamo.item_description or prestamo.notes))
+            tabla.setItem(
+                row, 2, cell(prestamo.progress_label or prestamo.term_label)
+            )
+            tabla.setItem(row, 3, money_cell(prestamo.amount))
+            tabla.setItem(row, 4, money_cell(prestamo.amount_paid))
+            tabla.setItem(
+                row, 5, money_cell(prestamo.pending, color=DANGER, bold=True)
+            )
+            tabla.setItem(row, 6, cell(estado, color=color, align=ALIGN_RIGHT))
+
+    def _selected(self) -> LoanRow | None:
+        key = ("pending", "overdue", "soon", "paid")[self.tabs.currentIndex()]
+        rows = getattr(self, f"_rows_{key}", [])
+        tabla = getattr(self, f"tbl_{key}")
+        index = tabla.selected_row()
+        if index is None or index >= len(rows):
+            warn(self, "Selecciona un crédito", "Haz clic en la fila primero.")
+            return None
+        return rows[index]
+
+    def _notify(self) -> None:
         self.refresh()
         if self.on_change is not None:
             self.on_change()
 
     # ── Acciones ─────────────────────────────────────────────────────────
 
-    def _add_loan(self) -> None:
-        try:
-            amount = float(self.inp_amount.text().strip() or 0)
-        except ValueError:
-            warn(self, "Monto inválido", "Escribe el monto en números, por ejemplo 150.50")
+    def new_credit(self) -> None:
+        dialog = CreditDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._notify()
+
+    def show_detail(self) -> None:
+        prestamo = self._selected()
+        if prestamo is not None:
+            ScheduleDialog(prestamo.id, self).exec()
+
+    def register_payment(self) -> None:
+        prestamo = self._selected()
+        if prestamo is None:
             return
+        dialog = AbonoDialog(prestamo, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            loans_service.register_payment(prestamo.id, dialog.amount, dialog.notes)
+        except LoanError as exc:
+            warn(self, "No se pudo abonar", str(exc))
+            return
+        except Exception as exc:
+            logger.exception("Error registrando abono")
+            error(self, "Error", str(exc))
+            return
+        self._notify()
+
+    def mark_paid(self) -> None:
+        prestamo = self._selected()
+        if prestamo is None:
+            return
+        if not confirm(
+            self,
+            "Marcar pagado",
+            f"¿{prestamo.customer_name} liquidó los {fmt_money(prestamo.pending)} "
+            "que faltaban?",
+        ):
+            return
+        try:
+            loans_service.mark_paid(prestamo.id)
+        except LoanError as exc:
+            warn(self, "No se pudo liquidar", str(exc))
+            return
+        self._notify()
+
+    def _add_loan(self) -> None:
         try:
             loans_service.create_loan(
                 self.inp_name.text(),
-                amount,
+                self.inp_amount.value(),
                 self.inp_phone.text().strip(),
                 self.inp_notes.text().strip(),
             )
@@ -206,63 +271,12 @@ class LoansView(BaseView):
         for field in (self.inp_name, self.inp_phone, self.inp_amount, self.inp_notes):
             field.clear()
         self.inp_name.setFocus()
-        self._notify_change()
-
-    def _selected_loan(self) -> LoanRow | None:
-        row = self.tbl_pending.selected_row()
-        if row is None or row >= len(self._pending):
-            warn(self, "Selecciona", "Selecciona un fiado primero.")
-            return None
-        return self._pending[row]
-
-    def _register_payment(self) -> None:
-        loan = self._selected_loan()
-        if loan is None:
-            return
-        dialog = AbonoDialog(loan, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        try:
-            loans_service.register_payment(loan.id, dialog.get_amount())
-        except LoanError as exc:
-            warn(self, "No se pudo abonar", str(exc))
-            return
-        except Exception as exc:
-            logger.exception("Error registrando abono")
-            error(self, "Error", str(exc))
-            return
-        self._notify_change()
-
-    def _mark_paid(self) -> None:
-        loan = self._selected_loan()
-        if loan is None:
-            return
-        if not confirm(
-            self,
-            "Confirmar",
-            f"¿Marcar el fiado de {loan.customer_name} "
-            f"({fmt_money(loan.pending)} pendientes) como pagado?",
-        ):
-            return
-        try:
-            loans_service.mark_paid(loan.id)
-        except LoanError as exc:
-            warn(self, "Error", str(exc))
-            return
-        self._notify_change()
+        self._notify()
 
 
-def _field_label(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setStyleSheet(
-        f"color:{COLOR_TEXT_MUTED}; font-size:12px; background:transparent;"
-    )
-    return label
-
-
-def _age_color(days: int) -> str | None:
-    if days > DANGER_DAYS:
-        return COLOR_DANGER
-    if days > WARN_DAYS:
-        return COLOR_WARNING
-    return None
+def _age_color(days: int) -> str:
+    if days >= DANGER_DAYS:
+        return DANGER
+    if days >= WARN_DAYS:
+        return WARNING
+    return SUCCESS

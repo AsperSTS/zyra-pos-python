@@ -40,6 +40,12 @@ class Settings:
     #: Exigir caja abierta para poder cobrar. Sin esto las ventas quedarían
     #: fuera de todo corte.
     require_open_register: bool = True
+    #: Conteo a ciegas: al cerrar, primero se captura lo contado y sólo
+    #: después se revela lo esperado. Si el cajero ve el número antes, cuadra
+    #: el conteo con la pantalla en vez de con el cajón, y el corte deja de
+    #: detectar faltantes. Apagarlo sólo tiene sentido si el dueño es quien
+    #: cuenta.
+    blind_cash_count: bool = True
 
     _path: Path | None = field(default=None, repr=False, compare=False)
 

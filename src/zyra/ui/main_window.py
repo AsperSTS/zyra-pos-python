@@ -21,6 +21,7 @@ from zyra.ui.helpers import confirm, inform, warn
 from zyra.ui.responsive import ResponsiveMixin
 from zyra.ui.sidebar import NAV_ITEMS, Sidebar
 from zyra.ui.views import (
+    CashView,
     DashboardView,
     ExpensesView,
     InsightsView,
@@ -28,10 +29,12 @@ from zyra.ui.views import (
     LoansView,
     POSView,
     ReportsView,
+    SettingsView,
 )
 
 PAGE_POS = 0
-PAGE_DASHBOARD = 1
+PAGE_CASH = 1
+PAGE_DASHBOARD = 2
 
 
 class MainWindow(ResponsiveMixin, QMainWindow):
@@ -57,14 +60,21 @@ class MainWindow(ResponsiveMixin, QMainWindow):
         # El dashboard se crea primero: POS y Fiados le avisan cuando cambian
         # los números. El orden debe coincidir con NAV_ITEMS.
         self.dashboard = DashboardView()
+        self.cash = CashView(on_change=self.dashboard.refresh)
+        self.pos = POSView(
+            on_sale_done=self.dashboard.refresh,
+            on_register_needed=self.cash.open_register,
+        )
         self.views = [
-            POSView(on_sale_done=self.dashboard.refresh),
+            self.pos,
+            self.cash,
             self.dashboard,
             InsightsView(),
             InventoryView(),
             LoansView(on_change=self.dashboard.refresh),
             ReportsView(),
             ExpensesView(),
+            SettingsView(),
         ]
         for view in self.views:
             self.stack.addWidget(view)

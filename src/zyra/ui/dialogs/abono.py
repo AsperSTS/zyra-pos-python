@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout
 from zyra.config.theme import COLOR_DANGER, COLOR_TEXT_MUTED
 from zyra.core.formatting import fmt_money
 from zyra.services.loans_service import LoanRow
-from zyra.ui.widgets import MoneyInput, PrimaryButton, SecondaryButton
+from zyra.ui.widgets import FormInput, MoneyInput, PrimaryButton, SecondaryButton
 
 
 class AbonoDialog(QDialog):
@@ -39,6 +39,12 @@ class AbonoDialog(QDialog):
         self.lbl_hint = QLabel()
         self.lbl_hint.setStyleSheet(f"color:{COLOR_DANGER}; font-size:11px;")
         layout.addWidget(self.lbl_hint)
+
+        note_caption = QLabel("Nota (opcional):")
+        note_caption.setStyleSheet(f"color:{COLOR_TEXT_MUTED}; font-size:12px;")
+        layout.addWidget(note_caption)
+        self.inp_notes = FormInput("Ej: abonó en la tarde")
+        layout.addWidget(self.inp_notes)
 
         self.btn_ok = PrimaryButton("Registrar abono", variant="success")
         self.btn_ok.setMinimumHeight(42)
@@ -73,3 +79,11 @@ class AbonoDialog(QDialog):
 
     def get_amount(self) -> float:
         return self.inp_amount.value()
+
+    @property
+    def amount(self) -> float:
+        return self.inp_amount.value()
+
+    @property
+    def notes(self) -> str:
+        return self.inp_notes.text().strip()

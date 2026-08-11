@@ -27,12 +27,14 @@ class NavItem:
 #: así que agregar una sección es agregar una línea aquí (y su vista).
 NAV_ITEMS = (
     NavItem("🛒", "Punto de Venta", "Ctrl+1", "vender"),
-    NavItem("📊", "Dashboard", "Ctrl+2"),
-    NavItem("💡", "Insights", "Ctrl+3", "ver_insights"),
-    NavItem("📦", "Inventario", "Ctrl+4"),
-    NavItem("📒", "Fiados", "Ctrl+5", "cobrar_fiado"),
-    NavItem("📈", "Reportes", "Ctrl+6", "ver_reportes"),
-    NavItem("💸", "Gastos", "Ctrl+7", "registrar_gasto"),
+    NavItem("💵", "Caja", "Ctrl+2", "abrir_caja"),
+    NavItem("📊", "Dashboard", "Ctrl+3"),
+    NavItem("💡", "Insights", "Ctrl+4", "ver_insights"),
+    NavItem("📦", "Inventario", "Ctrl+5"),
+    NavItem("📒", "Créditos", "Ctrl+6", "cobrar_fiado"),
+    NavItem("📈", "Reportes", "Ctrl+7", "ver_reportes"),
+    NavItem("💸", "Gastos", "Ctrl+8", "registrar_gasto"),
+    NavItem("⚙️", "Configuración", "Ctrl+9", "configuracion"),
 )
 
 

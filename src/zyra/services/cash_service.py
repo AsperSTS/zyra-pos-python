@@ -394,8 +394,14 @@ def _movement_row(entity: CashMovement) -> CashMovementRow:
 def expected_now() -> float:
     """Cuánto efectivo debería haber en el cajón ahora mismo.
 
-    Para enseñarlo en vivo antes de contar, no después: si el cajero ve el
-    número esperado primero, "cuenta hacia" él.
+    **No enseñar este número antes de contar.** Si el cajero ve el esperado
+    primero, "cuenta hacia" él: cuadra el conteo con lo que la pantalla dice en
+    vez de con lo que hay, y el corte deja de detectar nada. Por eso el
+    diálogo de cierre pide el conteo a ciegas y sólo después revela la
+    diferencia (`settings.blind_cash_count`).
+
+    Sirve para el arqueo del propio dueño y para la pantalla de caja cuando ya
+    se cerró el turno.
     """
     session = current_session()
     if session is None:

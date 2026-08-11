@@ -17,9 +17,15 @@ from PySide6.QtWidgets import (
 
 from zyra.config.shortcuts import (
     ACTION_CANCEL_SALE,
+    ACTION_CASH_CUT,
+    ACTION_CASH_IN,
+    ACTION_CASH_OUT,
     ACTION_CHECKOUT,
     ACTION_COMMON_PRODUCT,
+    ACTION_CREDITS,
     ACTION_HELP,
+    ACTION_PURCHASES,
+    ACTION_SALES_TODAY,
     ACTION_SEARCH_PRODUCT,
     BY_ACTION,
     EXTRA_SHORTCUTS,
@@ -34,8 +40,10 @@ from zyra.config.theme import (
     Breakpoint,
 )
 from zyra.core.formatting import fmt_money, fmt_qty
+from zyra.data.models.cash import CASH_IN, CASH_OUT
 from zyra.services import catalog_service, sales_service
 from zyra.services.auth_service import PermissionDenied
+from zyra.services.cash_service import CashError
 from zyra.services.catalog_service import ProductRow
 from zyra.services.sales_service import Cart, SaleError
 from zyra.ui.dialogs import PaymentDialog, QuickProductDialog
@@ -379,6 +387,17 @@ class SaleTab(QWidget):
             result = sales_service.checkout(
                 self.cart, method, paid, customer, register=self.number
             )
+        except CashError as exc:
+            # Sin caja abierta no se puede cobrar. En vez de dejar al cajero
+            # atorado con un error, se le ofrece abrirla y se reintenta.
+            if not confirm(self, "La caja está cerrada", f"{exc}\n\n¿Abrirla ahora?"):
+                return
+            opener = getattr(self.window(), "cash", None)
+            abierta = opener.open_register() if opener is not None else False
+            if not abierta:
+                return
+            self.checkout()
+            return
         except (SaleError, PermissionDenied) as exc:
             warn(self, "No se pudo cobrar", str(exc))
             return
@@ -410,9 +429,11 @@ class POSView(BaseView):
     title = None
     required_permission = "vender"
 
-    def __init__(self, on_sale_done=None, parent=None):
+    def __init__(self, on_sale_done=None, on_register_needed=None, parent=None):
         super().__init__(parent)
         self.on_sale_done = on_sale_done
+        # Lo llama el POS cuando hay que cobrar y no hay caja abierta.
+        self.on_register_needed = on_register_needed
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[4], SPACE[3], SPACE[4], SPACE[4])
@@ -493,12 +514,35 @@ class POSView(BaseView):
             ACTION_SEARCH_PRODUCT: self._focus_search,
             ACTION_CANCEL_SALE: self._cancel_current,
             ACTION_HELP: self._show_help,
+            ACTION_CASH_CUT: lambda: self._cash_action("close_register"),
+            ACTION_CASH_OUT: lambda: self._cash_action("register_movement", CASH_OUT),
+            ACTION_CASH_IN: lambda: self._cash_action("register_movement", CASH_IN),
+            ACTION_CREDITS: lambda: self._go_to("Créditos"),
+            ACTION_PURCHASES: lambda: self._go_to("Inventario"),
+            ACTION_SALES_TODAY: lambda: self._go_to("Reportes"),
         }
         for index in range(CART_COUNT):
             handlers[f"ticket_{index + 1}"] = (
                 lambda i=index: self.tabs.setCurrentIndex(i)
             )
         return handlers
+
+    def _cash_action(self, method: str, *args) -> None:
+        """Delega en la vista de Caja sin que el POS conozca sus internos."""
+        view = getattr(self.window(), "cash", None)
+        if view is None:
+            return
+        getattr(view, method)(*args)
+
+    def _go_to(self, section: str) -> None:
+        """Navega a otra sección por su nombre del sidebar."""
+        from zyra.ui.sidebar import NAV_ITEMS
+
+        window = self.window()
+        for index, item in enumerate(NAV_ITEMS):
+            if item.label == section and hasattr(window, "navigate"):
+                window.navigate(index)
+                return
 
     def _focus_search(self) -> None:
         tab = self._current()
