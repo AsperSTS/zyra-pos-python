@@ -10,17 +10,24 @@ funciona sin internet, pensado para la computadora que ya tiene la tienda.
 └─────────────────────────────────────────────────────────────┘
 ```
 
+> **¿Cómo se usa cada pantalla?** Ver [PANTALLAS.md](PANTALLAS.md): qué hay en
+> cada una y cómo funciona, en lenguaje simple.
+
 ---
 
 ## Qué hace
 
 **Caja**
 - Hasta **4 tickets abiertos** a la vez, con marca visual de cuál tiene
-  artículos (F1–F4 para cambiar, F12 para cobrar).
+  artículos (Alt+1…Alt+4 para cambiar, F12 para cobrar).
 - **Lector de barras** que se distingue del tecleo: escaneado va directo al
   carrito, tecleado muestra sugerencias.
-- **Alta rápida** de lo que llegó sin código, sin salir de la venta (F2).
-- Efectivo, tarjeta, transferencia y fiado.
+- **Producto común** (F4): alta de lo que llegó sin código, sin salir de la
+  venta. Pide costo, precio y unidades para que la utilidad sea real.
+- Efectivo, tarjeta, transferencia y fiado, con **montos rápidos** ($190, $200,
+  $500) y el cambio en grande.
+- **Ventas del día** (F3) y **calculadora de cambio** (F5) sin salir del POS.
+- **Corte de caja a ciegas**: se cuenta el cajón antes de ver lo esperado.
 
 **Inventario**
 - **Códigos internos de 4 dígitos** para lo que no trae código de fábrica
@@ -35,8 +42,12 @@ funciona sin internet, pensado para la computadora que ya tiene la tienda.
 **Negocio**
 - **Insights**: no números, conclusiones. *"Los sábados vendes 2.1× más que los
   martes"*, *"Tienes $4 300 parados en mercancía que no se vende"*.
-- Fiados con abonos parciales e historial.
-- Gastos, reportes y exportación a CSV.
+- **Dashboard** con comparaciones justas (hoy contra *ayer a esta hora*) y una
+  lista de lo que necesita atención, con botón para resolver cada cosa.
+- Fiados con abonos parciales y **créditos a plazos** con calendario.
+- **Reportes** por rango en un clic, sin huecos, con período anterior, gastos y
+  *lo que te quedó*. Exportación a CSV con costo y utilidad por venta.
+- **Gastos** por mes y por categoría.
 
 **Control**
 - **Roles**: el cajero vende y cobra fiados; sólo el administrador mueve
@@ -126,7 +137,7 @@ Detalle: **[docs/MIGRACION_ELEVENTA.md](docs/MIGRACION_ELEVENTA.md)**
 ## Desarrollo
 
 ```bash
-pytest                                  # 206 pruebas, sin pantalla
+pytest                                  # 337 pruebas, sin pantalla
 ruff check src/zyra tests build
 graphify update .                       # tras modificar código
 ```

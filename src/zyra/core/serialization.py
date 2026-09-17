@@ -145,12 +145,29 @@ def _decode(value: Any, annotation: Any) -> Any:
     if value is None:
         return None
 
+    # `Metric | None` (y `Optional[Metric]`): se decide con el tipo que no es
+    # None. Sin esto, un DTO anidado opcional volvía como diccionario — pasó
+    # con `DashboardData.profit`.
+    args = get_args(annotation)
+    if args and type(None) in args:
+        concrete = [arg for arg in args if arg is not type(None)]
+        if len(concrete) == 1:
+            return _decode(value, concrete[0])
+
     hint = str(annotation)
 
-    if "datetime" in hint and isinstance(value, str):
-        return _dt.datetime.fromisoformat(value)
-    if "date" in hint and isinstance(value, str):
-        return _dt.date.fromisoformat(value)
+    # Por tipo real primero: `str(datetime.date)` es "<class 'datetime.date'>",
+    # que *contiene* "datetime", y un `date` volvía como `datetime` a medianoche.
+    if isinstance(value, str):
+        if annotation is _dt.datetime:
+            return _dt.datetime.fromisoformat(value)
+        if annotation is _dt.date:
+            return _dt.date.fromisoformat(value)
+        # Respaldo para anotaciones que no se pudieron resolver (texto).
+        if hint.endswith("datetime"):
+            return _dt.datetime.fromisoformat(value)
+        if hint.endswith("date"):
+            return _dt.date.fromisoformat(value)
 
     # `tuple[str, ...]` tiene que volver tupla, no lista: los DTOs son
     # `frozen=True` y una lista dentro los haría no hasheables.

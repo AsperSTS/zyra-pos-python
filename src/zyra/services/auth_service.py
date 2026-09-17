@@ -22,8 +22,13 @@ from zyra.data.models.users import (
     ROLE_ADMIN,
     ROLE_CASHIER,
     ROLE_LABELS,
+    ROLE_OWNER,
     User,
 )
+
+#: Roles con acceso total. El dueño **es** administrador: comparar sólo contra
+#: `"admin"` lo dejaba fuera de las reglas que protegen al último con acceso.
+ADMIN_ROLES = (ROLE_OWNER, ROLE_ADMIN)
 
 #: PIN del administrador que se crea en la primera ejecución. La app obliga a
 #: cambiarlo antes de operar; ver `needs_initial_setup()`.
@@ -70,7 +75,7 @@ class Session(Serializable):
 
     @property
     def is_admin(self) -> bool:
-        return self.role == ROLE_ADMIN
+        return self.role in ADMIN_ROLES
 
     @property
     def role_label(self) -> str:
@@ -240,7 +245,7 @@ def needs_initial_setup() -> bool:
     with session_scope() as db:
         admin = (
             db.query(User)
-            .filter(User.role == ROLE_ADMIN, User.active.is_(True))
+            .filter(User.role.in_(ADMIN_ROLES), User.active.is_(True))
             .first()
         )
         if admin is None:
@@ -256,7 +261,7 @@ def ensure_default_admin() -> bool:
     total nadie podría entrar nunca.
     """
     with session_scope() as db:
-        if db.query(User).filter(User.role == ROLE_ADMIN).count() > 0:
+        if db.query(User).filter(User.role.in_(ADMIN_ROLES)).count() > 0:
             return False
         admin = User(name="ADMIN", role=ROLE_ADMIN)
         admin.set_pin(DEFAULT_ADMIN_PIN)
@@ -338,11 +343,11 @@ def set_active(user_id: int, active: bool) -> None:
         user = db.get(User, user_id)
         if user is None:
             raise AuthError("El usuario ya no existe.")
-        if user.role == ROLE_ADMIN and not active:
+        if user.role in ADMIN_ROLES and not active:
             remaining = (
                 db.query(User)
                 .filter(
-                    User.role == ROLE_ADMIN, User.active.is_(True), User.id != user_id
+                    User.role.in_(ADMIN_ROLES), User.active.is_(True), User.id != user_id
                 )
                 .count()
             )

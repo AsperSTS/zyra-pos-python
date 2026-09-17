@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from loguru import logger
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from zyra.config.shortcuts import (
+    ACTION_CALCULATOR,
     ACTION_CANCEL_SALE,
     ACTION_CASH_CUT,
     ACTION_CASH_IN,
@@ -51,6 +52,7 @@ from zyra.ui.helpers import (
     ALIGN_CENTER,
     ALIGN_RIGHT,
     cell,
+    centered,
     confirm,
     error,
     inform,
@@ -58,6 +60,7 @@ from zyra.ui.helpers import (
     money_cell,
     warn,
 )
+from zyra.ui.icons import icon as make_icon
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import (
     BigActionButton,
@@ -69,6 +72,7 @@ from zyra.ui.widgets import (
     ShortcutBar,
     StyledTable,
     TableWithEmptyState,
+    icon_label,
 )
 
 #: Cuatro clientes a la vez: es lo que un mostrador chico llega a manejar sin
@@ -123,8 +127,7 @@ class SaleTab(QWidget):
         row.setContentsMargins(SPACE[3], SPACE[2], SPACE[3], SPACE[2])
         row.setSpacing(SPACE[2])
 
-        icon = label("🔍")
-        icon.setStyleSheet("font-size:18px;")
+        icon = icon_label("buscar", 22, "#676B78")
 
         self.txt_scan = ScanLineEdit(
             "Escanea el código o escribe el nombre — Enter para agregar"
@@ -132,8 +135,11 @@ class SaleTab(QWidget):
         self.txt_scan.scanned.connect(self._on_scanned)
         self.txt_scan.submitted.connect(self._on_typed)
         self.txt_scan.textChanged.connect(self._live_search)
+        # ↑ ↓ mueven la selección de sugerencias sin sacar el foco del
+        # buscador: el cajero no suelta el teclado para elegir.
+        self.txt_scan.installEventFilter(self)
 
-        self.btn_quick = SecondaryButton("Sin código", "🏷")
+        self.btn_quick = SecondaryButton("Producto común", "producto_comun")
         self.btn_quick.setToolTip(
             f"Dar de alta algo que no está en el sistema ({key_for(ACTION_COMMON_PRODUCT)})"
         )
@@ -169,13 +175,15 @@ class SaleTab(QWidget):
         es la zona donde el cajero mira todo el día."""
         self.tbl_cart = TableWithEmptyState(
             ["", "CÓDIGO", "PRODUCTO", "PRECIO", "CANT", "SUBTOTAL"],
-            empty_icon="🛒",
+            empty_icon="carrito_vacio",
             empty_title="Carrito vacío",
             empty_hint="Escanea un producto o escribe su nombre para empezar.",
             stretch_column=COL_NAME,
             numeric_columns=(COL_PRICE, COL_QTY, COL_SUBTOTAL),
         )
-        self.tbl_cart.table.fix_column_width(COL_DELETE, 44)
+        self.tbl_cart.table.fix_column_width(COL_DELETE, 64)
+        # Renglones de 48 px: en caja se pica con el dedo o con prisa.
+        self.tbl_cart.table.set_touch_mode(True)
         self.tbl_cart.table.cellDoubleClicked.connect(self._edit_quantity)
 
         card = Card()
@@ -190,9 +198,9 @@ class SaleTab(QWidget):
         row.setContentsMargins(SPACE[5], SPACE[3], SPACE[5], SPACE[3])
         row.setSpacing(SPACE[3])
 
-        btn_clear = GhostButton("Limpiar", "🗑")
+        btn_clear = GhostButton("Vaciar ticket", "borrar")
         btn_clear.clicked.connect(self._clear_cart)
-        btn_remove = GhostButton("Quitar", "−")
+        btn_remove = GhostButton("Quitar renglón", "quitar")
         btn_remove.clicked.connect(self._remove_selected)
 
         self.lbl_items = label("0 artículos", role="caption")
@@ -217,6 +225,24 @@ class SaleTab(QWidget):
         return card
 
     # ── Entrada ──────────────────────────────────────────────────────────
+
+    def eventFilter(self, watched, event):  # noqa: N802 - API de Qt
+        if (
+            watched is self.txt_scan
+            and event.type() == QEvent.KeyPress
+            and event.key() in (Qt.Key_Up, Qt.Key_Down)
+            and self._suggestions_box.isVisible()
+            and self._suggestions
+        ):
+            self._move_suggestion(-1 if event.key() == Qt.Key_Up else 1)
+            return True
+        return super().eventFilter(watched, event)
+
+    def _move_suggestion(self, step: int) -> None:
+        current = self.tbl_suggestions.selected_row() or 0
+        row = max(0, min(len(self._suggestions) - 1, current + step))
+        self.tbl_suggestions.selectRow(row)
+        self.tbl_suggestions.scrollToItem(self.tbl_suggestions.item(row, 0))
 
     def _on_scanned(self, code: str) -> None:
         """Vino de un lector: al carrito sin preguntar."""
@@ -341,12 +367,12 @@ class SaleTab(QWidget):
         lines = self.cart.lines
         self.tbl_cart.set_row_count(len(lines))
         for row, line in enumerate(lines):
-            button = IconButton("✕", f"Quitar {line.name}", variant="ghost")
-            button.setStyleSheet(f"color:{DANGER};")
+            button = IconButton("cerrar", f"Quitar {line.name}", variant="danger-soft", size=32)
+            button.setIcon(make_icon("cerrar", DANGER))
             button.clicked.connect(
                 lambda _checked=False, index=row: self._delete_row(index)
             )
-            self.tbl_cart.setCellWidget(row, COL_DELETE, button)
+            self.tbl_cart.setCellWidget(row, COL_DELETE, centered(button))
 
             self.tbl_cart.setItem(row, COL_CODE, cell(line.barcode))
             self.tbl_cart.setItem(row, COL_NAME, cell(line.name))
@@ -412,7 +438,7 @@ class SaleTab(QWidget):
                 f"Pagó: {fmt_money(result.paid)}\n"
                 f"CAMBIO: {fmt_money(result.change)}"
             )
-        inform(self, "✅ Cobro exitoso", message)
+        inform(self, "Cobro exitoso", message)
 
         self.cart.clear()
         self._refresh_cart()
@@ -420,6 +446,14 @@ class SaleTab(QWidget):
         self.sale_completed.emit()
 
     def focus_input(self) -> None:
+        self.txt_scan.setFocus()
+
+    def clear_search(self) -> None:
+        """Esc: borra lo escrito y esconde las sugerencias."""
+        self.txt_scan.reset()
+        self._suggestions = []
+        self._suggestions_box.setVisible(False)
+        self._splitter.setSizes([0, 600])
         self.txt_scan.setFocus()
 
 
@@ -519,7 +553,11 @@ class POSView(BaseView):
             ACTION_CASH_IN: lambda: self._cash_action("register_movement", CASH_IN),
             ACTION_CREDITS: lambda: self._go_to("Créditos"),
             ACTION_PURCHASES: lambda: self._go_to("Inventario"),
-            ACTION_SALES_TODAY: lambda: self._go_to("Reportes"),
+            ACTION_SALES_TODAY: self._show_day_sales,
+            ACTION_CALCULATOR: self._show_calculator,
+            # Estaba declarado en el mapa pero sin implementar: Esc abría un
+            # aviso de "todavía no disponible" en vez de limpiar.
+            "limpiar_busqueda": self._clear_search,
         }
         for index in range(CART_COUNT):
             handlers[f"ticket_{index + 1}"] = (
@@ -544,11 +582,30 @@ class POSView(BaseView):
                 window.navigate(index)
                 return
 
+    def _show_day_sales(self) -> None:
+        from zyra.ui.dialogs import DaySalesDialog
+
+        DaySalesDialog(self).exec()
+        self.refresh()
+
+    def _show_calculator(self) -> None:
+        from zyra.ui.dialogs import ChangeCalculatorDialog
+
+        tab = self._current()
+        total = tab.cart.total if tab is not None else 0.0
+        ChangeCalculatorDialog(total, self).exec()
+        self.refresh()
+
     def _focus_search(self) -> None:
         tab = self._current()
         if tab is not None:
             tab.txt_scan.setFocus()
             tab.txt_scan.selectAll()
+
+    def _clear_search(self) -> None:
+        tab = self._current()
+        if tab is not None:
+            tab.clear_search()
 
     def _cancel_current(self) -> None:
         tab = self._current()

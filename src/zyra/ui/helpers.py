@@ -71,6 +71,25 @@ def money_cell(
     return cell(fmt_money(value), color=color, bold=bold, align=ALIGN_RIGHT)
 
 
+def centered(*widgets: QWidget, spacing: int = 4, align_left: bool = False) -> QWidget:
+    """Controles centrados verticalmente para meterlos en una celda de tabla.
+
+    Puesto directo con `setCellWidget`, un botón o una insignia se pega arriba
+    de la celda: queda más bajo que el texto de su renglón, o se recorta.
+    """
+    from PySide6.QtWidgets import QHBoxLayout
+
+    holder = QWidget()
+    layout = QHBoxLayout(holder)
+    layout.setContentsMargins(6, 0, 6, 0)
+    layout.setSpacing(spacing)
+    for widget in widgets:
+        layout.addWidget(widget, 0, Qt.AlignVCenter)
+    if align_left:
+        layout.addStretch()
+    return holder
+
+
 def label(text: str, role: str = "", tone: str = "") -> QLabel:
     """QLabel con las propiedades que lee el QSS global."""
     widget = QLabel(text)

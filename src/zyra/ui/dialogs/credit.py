@@ -69,7 +69,7 @@ class CreditDialog(QDialog):
         buttons.addStretch()
         cancel = SecondaryButton("Cancelar")
         cancel.clicked.connect(self.reject)
-        self.btn_save = PrimaryButton("Crear crédito", "📝")
+        self.btn_save = PrimaryButton("Crear crédito", "confirmar")
         self.btn_save.setDefault(True)
         self.btn_save.clicked.connect(self._save)
         buttons.addWidget(cancel)

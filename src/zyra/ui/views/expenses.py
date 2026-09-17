@@ -1,109 +1,207 @@
-"""Control de gastos."""
+"""Gastos: registrar, ver en qué se va el dinero y comparar contra el mes pasado.
+
+## Lo que se corrigió
+
+- El botón **Registrar** salía transparente, como deshabilitado: recibía un
+  color donde iba la variante.
+- El total del mes iba **en rojo como título**: se leía como un error de la app.
+  Ahora es una tarjeta, y el rojo queda sólo para lo que de verdad es malo
+  (que el gasto suba contra el mes pasado).
+- No se podía ver un mes anterior ni borrar un gasto mal capturado. Borrar
+  ahora exige permiso y queda en la bitácora.
+"""
 
 from __future__ import annotations
 
 import datetime as _dt
 
 from loguru import logger
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
 
-from zyra.config.theme import COLOR_DANGER
-from zyra.core.formatting import fmt_money
-from zyra.data.models.expenses import EXPENSE_CATEGORIES
+from zyra.config.theme import INK, SPACE
+from zyra.core.formatting import MONTHS_ES, fmt_date_short, fmt_money
 from zyra.services import expenses_service
-from zyra.services.expenses_service import ExpenseError
-from zyra.ui.helpers import cell, error, shadow, warn
+from zyra.services.expenses_service import ExpenseError, ExpenseRow
+from zyra.ui.helpers import cell as table_cell
+from zyra.ui.helpers import centered, clear_layout, confirm, error, label, money_cell, warn
+from zyra.ui.responsive import ResponsiveGrid
 from zyra.ui.views.base import BaseView
-from zyra.ui.widgets import FormInput, PrimaryButton, SectionCard, StyledCombo, StyledTable
-
-MONTHS_ES = [
-    "enero", "febrero", "marzo", "abril", "mayo", "junio",
-    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
-]
+from zyra.ui.widgets import (
+    Badge,
+    Card,
+    IconButton,
+    KPICard,
+    MoneyInput,
+    PrimaryButton,
+    SectionCard,
+    ShareRow,
+    StyledCombo,
+    TableWithEmptyState,
+    UpperLineEdit,
+)
 
 
 class ExpensesView(BaseView):
-    title = "Control de Gastos"
+    title = "Gastos"
+    subtitle = "En qué se va el dinero del negocio"
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        today = _dt.date.today()
+        self._month = _dt.date(today.year, today.month, 1)
+        self._rows: list[ExpenseRow] = []
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
+        layout = self.build_root()
+        header = self.build_header(layout)
 
-        self.build_header(layout)
+        self.btn_prev = IconButton("flecha_izquierda", "Mes anterior", variant="secondary", size=40)
+        self.btn_prev.clicked.connect(lambda: self._shift_month(-1))
+        self.lbl_month = label("", role="section")
+        self.lbl_month.setMinimumWidth(150)
+        self.btn_next = IconButton("flecha_derecha", "Mes siguiente", variant="secondary", size=40)
+        self.btn_next.clicked.connect(lambda: self._shift_month(1))
+        for widget in (self.btn_prev, self.lbl_month, self.btn_next):
+            header.addWidget(widget)
+
         layout.addWidget(self._build_form())
 
-        self.lbl_month_total = QLabel()
-        self.lbl_month_total.setStyleSheet(
-            f"color:{COLOR_DANGER}; font-size:16px; font-weight:700;"
+        self.metrics = ResponsiveGrid(min_item_width=220)
+        layout.addWidget(self.metrics)
+
+        body = QHBoxLayout()
+        body.setSpacing(SPACE[4])
+
+        self.table = TableWithEmptyState(
+            ["FECHA", "DESCRIPCIÓN", "CATEGORÍA", "MONTO", ""],
+            empty_icon="gastos",
+            empty_title="Sin gastos este mes",
+            empty_hint="Registra la renta, la luz o lo que pagues para ver en qué se va el dinero.",
+            stretch_column=1,
+            numeric_columns=(3,),
         )
-        layout.addWidget(self.lbl_month_total)
+        # La insignia de categoría no cuenta para "ajustar al contenido": sin
+        # ancho fijo salía cortada ("ervicios").
+        self.table.table.fix_column_width(2, 150)
+        self.table.table.fix_column_width(4, 72)
+        self.table.table.set_touch_mode(True)
+        table_card = Card()
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(SPACE[2], SPACE[2], SPACE[2], SPACE[2])
+        table_layout.addWidget(self.table)
+        body.addWidget(table_card, 3)
 
-        self.table = StyledTable(
-            ["ID", "FECHA", "DESCRIPCIÓN", "CATEGORÍA", "MONTO"], stretch_column=2
-        )
-        shadow(self.table, 10, "#0000000a")
-        layout.addWidget(self.table)
+        self.breakdown = SectionCard("Por categoría", "Del total del mes", "etiqueta")
+        self.breakdown_layout = QVBoxLayout()
+        self.breakdown_layout.setSpacing(SPACE[3])
+        self.breakdown.content_layout().addLayout(self.breakdown_layout)
+        self.breakdown.content_layout().addStretch()
+        self.breakdown.setMinimumWidth(300)
+        body.addWidget(self.breakdown, 2)
 
-        self.refresh()
+        layout.addLayout(body, 1)
 
-    def _build_form(self) -> SectionCard:
-        card = SectionCard("Registrar Gasto")
-        row = QHBoxLayout()
-        row.setSpacing(10)
+    def _build_form(self) -> Card:
+        card = Card()
+        row = QHBoxLayout(card)
+        row.setContentsMargins(SPACE[4], SPACE[3], SPACE[4], SPACE[3])
+        row.setSpacing(SPACE[3])
 
-        self.inp_description = FormInput("Descripción del gasto")
-        self.inp_amount = FormInput("Monto ($)")
-        self.inp_amount.setFixedWidth(120)
-        self.cmb_category = StyledCombo(list(EXPENSE_CATEGORIES), min_width=150)
+        self.inp_description = UpperLineEdit("¿En qué se gastó? Ej: LUZ DEL LOCAL")
+        self.inp_amount = MoneyInput(placeholder="0.00")
+        self.inp_amount.setMaximumWidth(160)
+        self.cmb_category = StyledCombo(list(expenses_service.categories()), min_width=170)
 
-        btn_add = PrimaryButton("Registrar", "＋", COLOR_DANGER)
-        btn_add.setFixedHeight(40)
+        btn_add = PrimaryButton("Registrar gasto", "agregar")
         btn_add.clicked.connect(self._add)
-
         self.inp_description.returnPressed.connect(self._add)
         self.inp_amount.returnPressed.connect(self._add)
 
-        row.addWidget(self.inp_description, 1)
-        row.addWidget(self.inp_amount)
-        row.addWidget(self.cmb_category)
-        row.addWidget(btn_add)
-        card.content_layout().addLayout(row)
+        column = QVBoxLayout()
+        column.setSpacing(2)
+        column.addWidget(label("NUEVO GASTO", role="overline"))
+        fields = QHBoxLayout()
+        fields.setSpacing(SPACE[3])
+        fields.addWidget(self.inp_description, 3)
+        fields.addWidget(self.inp_amount, 1)
+        fields.addWidget(self.cmb_category, 1)
+        fields.addWidget(btn_add)
+        column.addLayout(fields)
+        row.addLayout(column, 1)
         return card
 
     # ── Datos ────────────────────────────────────────────────────────────
 
-    def refresh(self) -> None:
-        now = _dt.date.today()
-        total = expenses_service.month_total(now)
-        month_name = MONTHS_ES[now.month - 1].capitalize()
-        self.lbl_month_total.setText(
-            f"Total este mes ({month_name} {now.year}): {fmt_money(total)}"
-        )
+    def _shift_month(self, delta: int) -> None:
+        month = self._month.month - 1 + delta
+        year = self._month.year + month // 12
+        self._month = _dt.date(year, month % 12 + 1, 1)
+        self.refresh()
 
-        expenses = expenses_service.list_expenses()
-        self.table.setRowCount(len(expenses))
-        for row, expense in enumerate(expenses):
-            self.table.setItem(row, 0, cell(str(expense.id)))
-            self.table.setItem(row, 1, cell(expense.date.strftime("%d/%m/%Y")))
-            self.table.setItem(row, 2, cell(expense.description))
-            self.table.setItem(row, 3, cell(expense.category))
-            self.table.setItem(
-                row, 4, cell(fmt_money(expense.amount), color=COLOR_DANGER, bold=True)
+    def refresh(self) -> None:
+        today = _dt.date.today()
+        is_current = (self._month.year, self._month.month) == (today.year, today.month)
+        self.lbl_month.setText(f"{MONTHS_ES[self._month.month - 1].capitalize()} {self._month.year}")
+        self.btn_next.setEnabled(not is_current)
+
+        resumen = expenses_service.month_summary(self._month)
+        self._rows = expenses_service.list_expenses(year=self._month.year, month=self._month.month)
+
+        self._render_metrics(resumen)
+        self._render_table()
+        self._render_breakdown(resumen)
+
+    def _render_metrics(self, resumen) -> None:
+        cards = [
+            KPICard(
+                "Gastado en el mes",
+                fmt_money(resumen.total),
+                "gastos",
+                trend=resumen.change_pct,
+                inverse_trend=True,  # que el gasto suba es malo
+                subtitle="vs. el mes pasado" if resumen.change_pct is not None else f"{resumen.count} gastos",
+                hero=True,
+            ),
+            KPICard("Mes pasado", fmt_money(resumen.previous_total), "calendario", subtitle="para comparar"),
+            KPICard(
+                "Lo que más pesa",
+                resumen.biggest_category or "—",
+                "etiqueta",
+                subtitle=(
+                    f"{resumen.by_category[0].share_pct:.0f}% del total" if resumen.by_category else "sin gastos"
+                ),
+            ),
+        ]
+        self.metrics.set_widgets(cards)
+
+    def _render_table(self) -> None:
+        tabla = self.table.table
+        self.table.set_row_count(len(self._rows))
+        for row, gasto in enumerate(self._rows):
+            tabla.setItem(row, 0, table_cell(fmt_date_short(gasto.date), tooltip=f"{gasto.date:%d/%m/%Y %H:%M}"))
+            tabla.setItem(row, 1, table_cell(gasto.description, bold=True))
+            tabla.setCellWidget(row, 2, centered(Badge(gasto.category, "neutral"), align_left=True))
+            tabla.setItem(row, 3, money_cell(gasto.amount, color=INK, bold=True))
+            borrar = IconButton("borrar", f"Borrar gasto: {gasto.description}", variant="danger-soft", size=32)
+            borrar.clicked.connect(lambda _c=False, g=gasto: self._delete(g))
+            tabla.setCellWidget(row, 4, centered(borrar))
+
+    def _render_breakdown(self, resumen) -> None:
+        clear_layout(self.breakdown_layout)
+        if not resumen.by_category:
+            self.breakdown_layout.addWidget(label("Todavía no hay gastos este mes.", role="caption"))
+            return
+        for index, categoria in enumerate(resumen.by_category):
+            self.breakdown_layout.addWidget(
+                ShareRow(categoria.category, fmt_money(categoria.total), categoria.share_pct,
+                         "dark" if index == 0 else "neutral")
             )
+
+    # ── Acciones ─────────────────────────────────────────────────────────
 
     def _add(self) -> None:
+        amount = self.inp_amount.value()
         try:
-            amount = float(self.inp_amount.text().strip() or 0)
-        except ValueError:
-            warn(self, "Monto inválido", "Escribe el monto en números, por ejemplo 350.00")
-            return
-        try:
-            expenses_service.add_expense(
-                self.inp_description.text(), amount, self.cmb_category.currentText()
-            )
+            expenses_service.add_expense(self.inp_description.text(), amount, self.cmb_category.currentText())
         except ExpenseError as exc:
             warn(self, "No se pudo registrar", str(exc))
             return
@@ -115,4 +213,23 @@ class ExpensesView(BaseView):
         self.inp_description.clear()
         self.inp_amount.clear()
         self.inp_description.setFocus()
+        today = _dt.date.today()
+        self._month = _dt.date(today.year, today.month, 1)
         self.refresh()
+
+    def _delete(self, gasto: ExpenseRow) -> None:
+        if not confirm(
+            self,
+            "Borrar gasto",
+            f"¿Borrar {gasto.description} por {fmt_money(gasto.amount)}?\n\n"
+            "Queda registrado en la bitácora quién lo borró.",
+            dangerous=True,
+        ):
+            return
+        try:
+            expenses_service.delete_expense(gasto.id)
+        except ExpenseError as exc:
+            warn(self, "No se pudo borrar", str(exc))
+            return
+        self.refresh()
+

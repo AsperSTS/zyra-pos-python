@@ -86,15 +86,19 @@ SHORTCUTS: tuple[Shortcut, ...] = (
     Shortcut(
         "F11", ACTION_CANCEL_SALE, "Cancelar", "Vaciar el ticket actual"
     ),
-    Shortcut("F12", ACTION_CHECKOUT, "COBRAR", "Cobrar el ticket"),
+    Shortcut("F12", ACTION_CHECKOUT, "Cobrar", "Cobrar el ticket"),
 )
 
 #: Atajos que no son teclas de función. No salen en la barra de ayuda.
+#:
+#: Los tickets van con **Alt**, no con Ctrl: Ctrl+1…9 ya cambia de sección en
+#: toda la app, y con la misma tecla registrada dos veces Qt no ejecuta
+#: ninguna de las dos (en el POS, Ctrl+2 no hacía nada).
 EXTRA_SHORTCUTS: tuple[Shortcut, ...] = (
-    Shortcut("Ctrl+1", "ticket_1", "Cliente 1", "Cambiar al ticket 1", visible=False),
-    Shortcut("Ctrl+2", "ticket_2", "Cliente 2", "Cambiar al ticket 2", visible=False),
-    Shortcut("Ctrl+3", "ticket_3", "Cliente 3", "Cambiar al ticket 3", visible=False),
-    Shortcut("Ctrl+4", "ticket_4", "Cliente 4", "Cambiar al ticket 4", visible=False),
+    Shortcut("Alt+1", "ticket_1", "Cliente 1", "Cambiar al ticket 1", visible=False),
+    Shortcut("Alt+2", "ticket_2", "Cliente 2", "Cambiar al ticket 2", visible=False),
+    Shortcut("Alt+3", "ticket_3", "Cliente 3", "Cambiar al ticket 3", visible=False),
+    Shortcut("Alt+4", "ticket_4", "Cliente 4", "Cambiar al ticket 4", visible=False),
     Shortcut("Esc", "limpiar_busqueda", "Limpiar", "Limpiar el campo de búsqueda", visible=False),
 )
 

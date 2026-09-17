@@ -119,3 +119,55 @@ def test_la_importacion_puede_omitir_el_costo(as_admin):
     )
 
     assert producto.sale_price == 50.0
+
+
+# ── Edición ──────────────────────────────────────────────────────────────
+
+
+def _datos(producto, **cambios) -> dict:
+    datos = {
+        "barcode": producto.barcode,
+        "name": producto.name,
+        "description": producto.description,
+        "sale_price": producto.sale_price,
+        "cost_price": producto.cost_price,
+        "stock": producto.stock,
+        "stock_min": producto.stock_min,
+        "category_id": producto.category_id,
+    }
+    datos.update(cambios)
+    return datos
+
+
+def test_editar_no_cambia_la_existencia(catalog):
+    """La existencia sólo cambia con entradas, mermas o ajustes (con rastro)."""
+    producto = catalog.find_by_code("1001")
+
+    catalog_service.update_product(producto.id, _datos(producto, name="REFRESCO GRANDE", stock=999))
+
+    editado = catalog.find_by_code("1001")
+    assert editado.name == "REFRESCO GRANDE"
+    assert editado.stock == producto.stock
+
+
+def test_editar_el_precio_queda_en_el_historial(catalog):
+    from zyra.services import stock_service
+
+    producto = catalog.find_by_code("1001")
+
+    catalog_service.update_product(producto.id, _datos(producto, sale_price=25.0, cost_price=14.0))
+
+    editado = catalog.find_by_code("1001")
+    assert (editado.sale_price, editado.cost_price) == (25.0, 14.0)
+    cambio = stock_service.price_history(producto.id)[0]
+    assert (cambio.old_sale_price, cambio.new_sale_price) == (20.0, 25.0)
+
+
+def test_editar_sin_cambiar_precio_no_ensucia_el_historial(catalog):
+    from zyra.services import stock_service
+
+    producto = catalog.find_by_code("1001")
+
+    catalog_service.update_product(producto.id, _datos(producto, description="LATA"))
+
+    assert stock_service.price_history(producto.id) == []

@@ -7,6 +7,7 @@ from pathlib import Path
 from loguru import logger
 from PySide6.QtWidgets import (
     QCheckBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -18,13 +19,16 @@ from PySide6.QtWidgets import (
 
 from zyra.config.settings import get_settings
 from zyra.config.theme import DANGER, SPACE, SUCCESS
+from zyra.core.formatting import fmt_relative
 from zyra.services import auth_service, backup_service
 from zyra.services.backup_service import BackupError
-from zyra.ui.helpers import cell, confirm, error, inform, label, warn
+from zyra.ui.helpers import cell, centered, confirm, error, inform, label, warn
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import (
+    Badge,
     Card,
     FormInput,
+    IconButton,
     PrimaryButton,
     SecondaryButton,
     StyledTable,
@@ -152,13 +156,13 @@ class SettingsView(BaseView):
         card_layout.addLayout(options)
 
         actions = QHBoxLayout()
-        btn_now = PrimaryButton("Respaldar ahora", "💾")
+        btn_now = PrimaryButton("Respaldar ahora", "respaldo")
         btn_now.clicked.connect(self.backup_now)
-        btn_usb = SecondaryButton("Guardar en USB...", "📤")
+        btn_usb = SecondaryButton("Guardar en USB…", "exportar")
         btn_usb.clicked.connect(self.backup_to_file)
-        btn_restore = SecondaryButton("Restaurar...", "📥")
+        btn_restore = SecondaryButton("Restaurar…", "importar")
         btn_restore.clicked.connect(self.restore_from_file)
-        btn_optimize = SecondaryButton("Optimizar base", "🧹")
+        btn_optimize = SecondaryButton("Optimizar base", "limpiar")
         btn_optimize.clicked.connect(self.optimize)
         for button in (btn_now, btn_usb, btn_restore, btn_optimize):
             actions.addWidget(button)
@@ -176,7 +180,7 @@ class SettingsView(BaseView):
 
         self.tbl_backups = TableWithEmptyState(
             ["ARCHIVO", "FECHA", "CONTENIDO", "TAMAÑO"],
-            empty_icon="💾",
+            empty_icon="respaldo",
             empty_title="Todavía no hay respaldos",
             empty_hint="Crea el primero con «Respaldar ahora».",
             stretch_column=2,
@@ -191,19 +195,58 @@ class SettingsView(BaseView):
     def _build_users_tab(self) -> QWidget:
         widget, layout = _scroll_tab()
 
-        self.tbl_users = StyledTable(
-            ["USUARIO", "ROL", "ÚLTIMO ACCESO", "ESTADO"], stretch_column=0
+        top = QHBoxLayout()
+        intro = label(
+            "Cada persona entra con su nombre y PIN. Así cada venta, abono y corte "
+            "queda firmado con quién lo hizo.",
+            role="subtitle",
         )
-        layout.addWidget(self.tbl_users, 1)
+        intro.setWordWrap(True)
+        top.addWidget(intro, 1)
+        self.btn_new_user = PrimaryButton("Nuevo usuario", "agregar")
+        self.btn_new_user.clicked.connect(self._new_user)
+        top.addWidget(self.btn_new_user)
+        layout.addLayout(top)
 
-        nota = label(
-            "El alta y el cambio de PIN todavía se hacen desde código "
-            "(`auth_service`). La pantalla para gestionarlos está pendiente.",
-            role="caption",
-        )
-        nota.setWordWrap(True)
-        layout.addWidget(nota)
+        self.tbl_users = StyledTable(["USUARIO", "ROL", "ÚLTIMO ACCESO", "ESTADO", ""], stretch_column=0)
+        self.tbl_users.fix_column_width(3, 120)
+        self.tbl_users.fix_column_width(4, 116)
+        self.tbl_users.set_touch_mode(True)
+        card = Card()
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(SPACE[2], SPACE[2], SPACE[2], SPACE[2])
+        card_layout.addWidget(self.tbl_users)
+        layout.addWidget(card, 1)
         return widget
+
+    def _new_user(self) -> None:
+        from zyra.ui.dialogs.users import UserDialog
+
+        if UserDialog(self).exec() == QDialog.DialogCode.Accepted:
+            self._render_users()
+
+    def _change_pin(self, user_id: int, name: str) -> None:
+        from zyra.ui.dialogs.users import ChangePinDialog
+
+        if ChangePinDialog(user_id, name, self).exec() == QDialog.DialogCode.Accepted:
+            inform(self, "PIN actualizado", f"El PIN de {name.title()} quedó cambiado.")
+
+    def _toggle_active(self, user_id: int, name: str, active: bool) -> None:
+        accion = "reactivar" if not active else "desactivar"
+        detalle = (
+            "Ya no podrá entrar, pero sus ventas y cortes anteriores se conservan."
+            if active
+            else "Podrá volver a entrar con su PIN."
+        )
+        if not confirm(self, f"{accion.capitalize()} usuario", f"¿{accion.capitalize()} a {name.title()}?\n\n{detalle}",
+                       dangerous=active):
+            return
+        try:
+            auth_service.set_active(user_id, not active)
+        except auth_service.AuthError as exc:
+            warn(self, "No se pudo", str(exc))
+            return
+        self._render_users()
 
     # ── Guardar ──────────────────────────────────────────────────────────
 
@@ -212,7 +255,7 @@ class SettingsView(BaseView):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch()
-        btn = PrimaryButton("Guardar cambios", "💾")
+        btn = PrimaryButton("Guardar cambios", "guardar")
         btn.clicked.connect(self.save)
         layout.addWidget(btn)
         return row
@@ -369,28 +412,37 @@ class SettingsView(BaseView):
             self.tbl_backups.setItem(row, 3, cell(f"{info.stored.size_mb:.1f} MB"))
 
     def _render_users(self) -> None:
+        puede = auth_service.can("gestionar_usuarios")
+        self.btn_new_user.setVisible(puede)
         usuarios = auth_service.list_users(include_inactive=True)
         self.tbl_users.setRowCount(len(usuarios))
         for row, usuario in enumerate(usuarios):
-            self.tbl_users.setItem(row, 0, cell(usuario.name, bold=True))
+            self.tbl_users.setItem(row, 0, cell(usuario.name.title(), bold=True))
             self.tbl_users.setItem(row, 1, cell(usuario.role_label))
             self.tbl_users.setItem(
-                row,
-                2,
-                cell(
-                    f"{usuario.last_login:%d/%m/%Y %H:%M}"
-                    if usuario.last_login
-                    else "nunca"
-                ),
+                row, 2, cell(fmt_relative(usuario.last_login) if usuario.last_login else "nunca ha entrado")
             )
-            self.tbl_users.setItem(
+            self.tbl_users.setCellWidget(
                 row,
                 3,
-                cell(
-                    "Activo" if usuario.active else "Inactivo",
-                    color=SUCCESS if usuario.active else DANGER,
-                ),
+                centered(Badge("Activo" if usuario.active else "Inactivo", "success" if usuario.active else "neutral"),
+                         align_left=True),
             )
+
+            botones = []
+            if puede:
+                pin = IconButton("llave", f"Cambiar el PIN de {usuario.name.title()}", variant="secondary", size=32)
+                pin.clicked.connect(lambda _c=False, u=usuario: self._change_pin(u.id, u.name))
+                toggle = IconButton(
+                    "candado" if usuario.active else "candado_abierto",
+                    "Desactivar" if usuario.active else "Reactivar",
+                    variant="danger-soft" if usuario.active else "secondary",
+                    size=32,
+                )
+                toggle.clicked.connect(lambda _c=False, u=usuario: self._toggle_active(u.id, u.name, u.active))
+                botones = [pin, toggle]
+            self.tbl_users.setCellWidget(row, 4, centered(*botones, align_left=True))
+
 
 
 def _scroll_tab() -> tuple[QWidget, QVBoxLayout]:

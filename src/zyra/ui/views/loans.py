@@ -5,15 +5,16 @@ from __future__ import annotations
 from loguru import logger
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QTabWidget, QVBoxLayout, QWidget
 
-from zyra.config.theme import ACCENT_500, DANGER, SPACE, SUCCESS, WARNING
-from zyra.core.formatting import fmt_money
-from zyra.services import loans_service
+from zyra.config.theme import DANGER, SPACE
+from zyra.core.formatting import fmt_date_short, fmt_money
+from zyra.services import auth_service, loans_service
 from zyra.services.loans_service import LoanError, LoanRow
 from zyra.ui.dialogs import AbonoDialog, CreditDialog, ScheduleDialog
-from zyra.ui.helpers import ALIGN_RIGHT, cell, confirm, error, label, money_cell, warn
+from zyra.ui.helpers import cell, centered, confirm, error, label, money_cell, warn
 from zyra.ui.responsive import ResponsiveGrid
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import (
+    Badge,
     Card,
     FormInput,
     KPICard,
@@ -26,6 +27,7 @@ from zyra.ui.widgets import (
 
 WARN_DAYS = 7
 DANGER_DAYS = 14
+TAB_TITLES = {"pending": "Pendientes", "overdue": "Vencidos", "soon": "Por vencer", "paid": "Pagados"}
 
 
 class LoansView(BaseView):
@@ -40,10 +42,10 @@ class LoansView(BaseView):
         layout = self.build_root()
         header = self.build_header(layout)
 
-        btn_credit = PrimaryButton("Crédito a plazos", "📅", variant="dark")
-        btn_credit.setToolTip("Un artículo que se paga en abonos con fecha")
-        btn_credit.clicked.connect(self.new_credit)
-        header.addWidget(btn_credit)
+        self.btn_credit = PrimaryButton("Crédito a plazos", "calendario", variant="dark")
+        self.btn_credit.setToolTip("Un artículo que se paga en abonos con fecha")
+        self.btn_credit.clicked.connect(self.new_credit)
+        header.addWidget(self.btn_credit)
 
         self.metrics = ResponsiveGrid(min_item_width=200)
         layout.addWidget(self.metrics)
@@ -67,7 +69,7 @@ class LoansView(BaseView):
         self.inp_amount.setMaximumWidth(140)
         self.inp_notes = FormInput("Qué se llevó")
 
-        btn_add = PrimaryButton("Anotar fiado", "📝")
+        btn_add = PrimaryButton("Anotar fiado", "agregar")
         btn_add.clicked.connect(self._add_loan)
         for field in (self.inp_amount, self.inp_notes):
             field.returnPressed.connect(self._add_loan)
@@ -82,11 +84,10 @@ class LoansView(BaseView):
 
     def _build_tabs(self) -> QTabWidget:
         tabs = QTabWidget()
-        tabs.addTab(self._build_list_tab("pending"), "Pendientes")
-        tabs.addTab(self._build_list_tab("overdue"), "Vencidos")
-        tabs.addTab(self._build_list_tab("soon"), "Por vencer")
-        tabs.addTab(self._build_list_tab("paid"), "Pagados")
-        tabs.currentChanged.connect(lambda _: self.refresh())
+        for key, title in TAB_TITLES.items():
+            tabs.addTab(self._build_list_tab(key), title)
+        # Cambiar de pestaña ya no vuelve a consultar todo: las cuatro listas
+        # se cargan juntas en `refresh()`.
         self.tabs = tabs
         return tabs
 
@@ -104,23 +105,25 @@ class LoansView(BaseView):
 
         tabla = TableWithEmptyState(
             ["CLIENTE", "QUÉ SE LLEVÓ", "PLAZO", "TOTAL", "ABONADO", "DEBE", "ESTADO"],
-            empty_icon="📒",
+            empty_icon="creditos",
             empty_title=vacio[0],
             empty_hint=vacio[1],
             stretch_column=1,
             numeric_columns=(3, 4, 5),
         )
+        tabla.table.fix_column_width(6, 190)
+        tabla.table.set_touch_mode(True)
         tabla.table.cellDoubleClicked.connect(lambda *_: self.show_detail())
         layout.addWidget(tabla)
 
         if key != "paid":
             actions = QHBoxLayout()
             actions.addStretch()
-            btn_detail = SecondaryButton("Ver detalle", "🔍")
+            btn_detail = SecondaryButton("Ver detalle", "ver")
             btn_detail.clicked.connect(self.show_detail)
-            btn_payment = PrimaryButton("Registrar abono", "💵")
+            btn_payment = PrimaryButton("Registrar abono", "efectivo")
             btn_payment.clicked.connect(self.register_payment)
-            btn_paid = PrimaryButton("Marcar pagado", "✅", variant="success")
+            btn_paid = PrimaryButton("Marcar pagado", "confirmar", variant="dark")
             btn_paid.clicked.connect(self.mark_paid)
             for button in (btn_detail, btn_payment, btn_paid):
                 actions.addWidget(button)
@@ -132,30 +135,49 @@ class LoansView(BaseView):
     # ── Datos ────────────────────────────────────────────────────────────
 
     def refresh(self) -> None:
+        # Un cajero anota fiados pero no crea créditos a plazos: el botón le
+        # llevaba a un formulario que al final le negaba el permiso.
+        self.btn_credit.setVisible(auth_service.can("crear_credito"))
         self._render_metrics()
-        self._render_table("pending", loans_service.list_pending())
-        self._render_table("overdue", loans_service.list_overdue())
-        self._render_table("soon", loans_service.list_due_soon())
-        self._render_table("paid", loans_service.list_paid())
+        listas = {
+            "pending": loans_service.list_pending(),
+            "overdue": loans_service.list_overdue(),
+            "soon": loans_service.list_due_soon(),
+            "paid": loans_service.list_paid(),
+        }
+        for index, (key, rows) in enumerate(listas.items()):
+            self._render_table(key, rows)
+            # El conteo en la pestaña dice si vale la pena abrirla.
+            nombre = TAB_TITLES[key]
+            self.tabs.setTabText(index, f"{nombre} · {len(rows)}" if rows and key != "paid" else nombre)
 
     def _render_metrics(self) -> None:
         resumen = loans_service.summary()
         self.metrics.set_widgets(
             [
                 KPICard(
-                    "Te deben", fmt_money(resumen.total_pending), "📒", ACCENT_500,
-                    f"{resumen.active_count} créditos",
+                    "Te deben",
+                    fmt_money(resumen.total_pending),
+                    "creditos",
+                    subtitle=f"{resumen.active_count} créditos activos",
+                    hero=True,
                 ),
                 KPICard(
-                    "Vencido", fmt_money(resumen.overdue_amount), "⚠️",
-                    DANGER if resumen.overdue_count else SUCCESS,
-                    f"{resumen.overdue_count} atrasados",
+                    "Vencido",
+                    fmt_money(resumen.overdue_amount),
+                    "alerta",
+                    accent=DANGER if resumen.overdue_count else "",
+                    subtitle=f"{resumen.overdue_count} con pagos atrasados",
+                    tone="danger" if resumen.overdue_count else "success",
                 ),
                 KPICard(
-                    "Vence esta semana", str(resumen.due_soon_count), "📅", WARNING,
-                    "recuérdales antes",
+                    "Vence esta semana",
+                    str(resumen.due_soon_count),
+                    "calendario",
+                    subtitle="recuérdales antes",
+                    tone="warning" if resumen.due_soon_count else "neutral",
                 ),
-                KPICard("A plazos", str(resumen.fixed_term_count), "🗓", ACCENT_500),
+                KPICard("A plazos", str(resumen.fixed_term_count), "reloj", subtitle="con calendario de pagos"),
             ]
         )
 
@@ -165,17 +187,7 @@ class LoansView(BaseView):
         tabla.set_row_count(len(rows))
 
         for row, prestamo in enumerate(rows):
-            if prestamo.is_paid:
-                estado, color = "PAGADO", SUCCESS
-            elif prestamo.is_overdue:
-                estado = f"VENCIDO {prestamo.days_overdue}D"
-                color = DANGER
-            elif prestamo.next_due_date is not None:
-                estado = f"VENCE {prestamo.next_due_date:%d/%m}"
-                color = WARNING
-            else:
-                estado = f"{prestamo.days_old}D"
-                color = _age_color(prestamo.days_old)
+            estado, tono = loan_status(prestamo)
 
             tabla.setItem(row, 0, cell(prestamo.customer_name, bold=True))
             tabla.setItem(row, 1, cell(prestamo.item_description or prestamo.notes))
@@ -187,7 +199,7 @@ class LoansView(BaseView):
             tabla.setItem(
                 row, 5, money_cell(prestamo.pending, color=DANGER, bold=True)
             )
-            tabla.setItem(row, 6, cell(estado, color=color, align=ALIGN_RIGHT))
+            tabla.setCellWidget(row, 6, centered(Badge(estado, tono), align_left=True))
 
     def _selected(self) -> LoanRow | None:
         key = ("pending", "overdue", "soon", "paid")[self.tabs.currentIndex()]
@@ -274,9 +286,21 @@ class LoansView(BaseView):
         self._notify()
 
 
-def _age_color(days: int) -> str:
-    if days >= DANGER_DAYS:
-        return DANGER
-    if days >= WARN_DAYS:
-        return WARNING
-    return SUCCESS
+def _days(n: int) -> str:
+    return "1 día" if n == 1 else f"{n} días"
+
+
+def loan_status(prestamo: LoanRow) -> tuple[str, str]:
+    """Texto y tono de la insignia de estado.
+
+    Antes decía `VENCIDO 20D` o `45D`: abreviaturas que había que descifrar.
+    """
+    if prestamo.is_paid:
+        return "Pagado", "success"
+    if prestamo.is_overdue:
+        return f"Atrasado {_days(prestamo.days_overdue)}", "danger"
+    if prestamo.next_due_date is not None:
+        return f"Toca pagar el {fmt_date_short(prestamo.next_due_date)}", "warning"
+    dias = prestamo.days_old
+    tono = "danger" if dias >= DANGER_DAYS else "warning" if dias >= WARN_DAYS else "neutral"
+    return ("Fiado hoy" if dias == 0 else f"Fiado hace {_days(dias)}"), tono

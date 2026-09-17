@@ -60,9 +60,10 @@ class MainWindow(ResponsiveMixin, QMainWindow):
         # El dashboard se crea primero: POS y Fiados le avisan cuando cambian
         # los números. El orden debe coincidir con NAV_ITEMS.
         self.dashboard = DashboardView()
-        self.cash = CashView(on_change=self.dashboard.refresh)
+        self.dashboard.navigate_requested.connect(self.navigate_to)
+        self.cash = CashView(on_change=self.dashboard.notify_changed)
         self.pos = POSView(
-            on_sale_done=self.dashboard.refresh,
+            on_sale_done=self.dashboard.notify_changed,
             on_register_needed=self.cash.open_register,
         )
         self.views = [
@@ -71,7 +72,7 @@ class MainWindow(ResponsiveMixin, QMainWindow):
             self.dashboard,
             InsightsView(),
             InventoryView(),
-            LoansView(on_change=self.dashboard.refresh),
+            LoansView(on_change=self.dashboard.notify_changed),
             ReportsView(),
             ExpensesView(),
             SettingsView(),
@@ -177,6 +178,12 @@ class MainWindow(ResponsiveMixin, QMainWindow):
             if item.permission is None or auth_service.can(item.permission):
                 return index
         return PAGE_DASHBOARD
+
+    def navigate_to(self, label: str) -> None:
+        """Navega por el nombre de la sección ("Caja", "Créditos")."""
+        index = self.sidebar.index_of(label)
+        if index >= 0:
+            self.navigate(index)
 
     def navigate(self, index: int) -> None:
         """Cambia de sección y recarga la vista destino.

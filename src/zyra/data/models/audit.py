@@ -38,6 +38,9 @@ AUDIT_CASH_OPEN = "caja.abrir"
 AUDIT_CASH_CLOSE = "caja.cerrar"
 AUDIT_CASH_MOVE = "caja.movimiento"
 
+AUDIT_EXPENSE_ADD = "gasto.registrar"
+AUDIT_EXPENSE_DELETE = "gasto.borrar"
+
 AUDIT_BACKUP = "respaldo.crear"
 AUDIT_RESTORE = "respaldo.restaurar"
 
@@ -57,6 +60,8 @@ AUDIT_LABELS = {
     AUDIT_CASH_OPEN: "Abrió la caja",
     AUDIT_CASH_CLOSE: "Hizo el corte de caja",
     AUDIT_CASH_MOVE: "Movió efectivo de la caja",
+    AUDIT_EXPENSE_ADD: "Registró un gasto",
+    AUDIT_EXPENSE_DELETE: "Borró un gasto",
     AUDIT_BACKUP: "Creó un respaldo",
     AUDIT_RESTORE: "Restauró un respaldo",
 }
@@ -70,6 +75,7 @@ AUDIT_SENSITIVE = frozenset(
         AUDIT_USER_PIN,
         AUDIT_LOCKOUT,
         AUDIT_CASH_MOVE,
+        AUDIT_EXPENSE_DELETE,
         AUDIT_CASH_CLOSE,
         AUDIT_RESTORE,
     }

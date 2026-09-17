@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 from dataclasses import dataclass, field
 
 from loguru import logger
 
-from zyra.core.formatting import today_range
 from zyra.core.serialization import Serializable
 from zyra.data.database import session_scope
 from zyra.data.models import Customer, Loan, Product, Sale, SaleItem
@@ -207,51 +207,135 @@ def _get_or_create_customer(session, name: str) -> Customer:
 
 
 def today_summary() -> dict[str, float]:
-    """KPIs del día para el dashboard, en una sola pasada."""
-    import datetime as _dt
+    """KPIs del día: ventas, tickets, utilidad y tendencia.
 
-    from sqlalchemy import func
+    La tendencia compara contra **ayer a la misma hora**, no contra ayer
+    completo. La versión anterior comparaba el día a medias contra el día
+    entero y marcaba "↓ 100%" todas las mañanas. Delega en
+    `dashboard_service`, que es donde vive la regla.
 
-    start, end = today_range()
-    yesterday_start = start - _dt.timedelta(days=1)
+    `trend` es 0.0 cuando ayer a esta hora no hubo ventas: sin base no hay
+    tendencia honesta.
+    """
+    from zyra.services import dashboard_service
 
-    with session_scope() as session:
-        sales_today = (
-            session.query(func.sum(Sale.total))
-            .filter(Sale.date >= start, Sale.date <= end)
-            .scalar()
-            or 0.0
-        )
-        sales_yesterday = (
-            session.query(func.sum(Sale.total))
-            .filter(Sale.date >= yesterday_start, Sale.date < start)
-            .scalar()
-            or 0.0
-        )
-        tickets = (
-            session.query(func.count(Sale.id))
-            .filter(Sale.date >= start, Sale.date <= end)
-            .scalar()
-            or 0
-        )
-        profit = (
-            session.query(
-                func.sum((SaleItem.unit_price - SaleItem.unit_cost) * SaleItem.quantity)
-            )
-            .join(Sale, SaleItem.sale_id == Sale.id)
-            .filter(Sale.date >= start, Sale.date <= end)
-            .scalar()
-            or 0.0
-        )
-
-    trend = (
-        (sales_today - sales_yesterday) / sales_yesterday * 100
-        if sales_yesterday
-        else 0.0
-    )
+    datos = dashboard_service.load(dashboard_service.PERIOD_TODAY)
+    profit = datos.profit.value if datos.profit is not None else 0.0
     return {
-        "sales": sales_today,
-        "tickets": tickets,
+        "sales": datos.revenue.value,
+        "tickets": datos.tickets.value,
         "profit": profit,
-        "trend": trend,
+        "trend": datos.revenue.change_pct or 0.0,
     }
+
+
+#: Billetes y monedas grandes en circulación en México.
+BILLS_MXN = (20, 50, 100, 200, 500, 1000)
+
+
+def suggest_cash_amounts(total: float, limit: int = 4) -> list[float]:
+    """Montos con los que probablemente pague el cliente.
+
+    Para no teclear: con un total de $187 se sugiere `[187, 200, 500, 1000]`.
+    El primero siempre es el exacto; los demás son el billete más chico que
+    alcanza y los siguientes hacia arriba, más el redondeo a la siguiente
+    decena si queda entre medias (con $187, $190 es un pago común).
+
+    Sin duplicados, en orden, y nunca un monto menor al total.
+    """
+    if total <= 0:
+        return []
+
+    total = round(total, 2)
+    candidates: list[float] = [total]
+
+    next_ten = float(int(-(-total // 10)) * 10)
+    if next_ten > total and next_ten not in BILLS_MXN:
+        candidates.append(next_ten)
+
+    candidates.extend(float(bill) for bill in BILLS_MXN if bill > total)
+
+    # Para totales grandes, múltiplos de 500 hacia arriba.
+    if total >= max(BILLS_MXN):
+        step = 500.0
+        candidates.append(float(int(-(-total // step)) * step))
+        candidates.append(float(int(-(-total // step)) * step + step))
+
+    seen: set[float] = set()
+    result: list[float] = []
+    for amount in sorted(candidates):
+        if amount >= total and amount not in seen:
+            seen.add(amount)
+            result.append(amount)
+    return result[:limit]
+
+
+@dataclass(frozen=True)
+class DaySaleLine(Serializable):
+    name: str
+    quantity: float
+    unit_price: float
+    subtotal: float
+
+
+@dataclass(frozen=True)
+class DaySale(Serializable):
+    """Una venta del día, con sus renglones, para la consulta rápida (F3)."""
+
+    id: int
+    date: _dt.datetime
+    total: float
+    method: str
+    user_name: str
+    lines: list[DaySaleLine] = field(default_factory=list)
+
+    @property
+    def item_count(self) -> float:
+        return sum(line.quantity for line in self.lines)
+
+
+def sales_for_day(day: _dt.date | None = None) -> list[DaySale]:
+    """Las ventas de un día, de la más reciente a la más vieja.
+
+    Carga los renglones y el cajero en tres consultas en total, no una por
+    venta: un sábado con 200 tickets no debe tardar en abrir.
+    """
+    from sqlalchemy.orm import selectinload
+
+    from zyra.core.formatting import day_range
+    from zyra.data.models import User
+
+    start, end = day_range(day or _dt.date.today())
+    with session_scope() as session:
+        sales = (
+            session.query(Sale)
+            .options(selectinload(Sale.items).joinedload(SaleItem.product))
+            .filter(Sale.date >= start, Sale.date <= end)
+            .order_by(Sale.date.desc())
+            .all()
+        )
+        user_ids = {s.user_id for s in sales if s.user_id}
+        names = (
+            dict(session.query(User.id, User.name).filter(User.id.in_(user_ids)).all())
+            if user_ids
+            else {}
+        )
+        return [
+            DaySale(
+                id=sale.id,
+                date=sale.date,
+                total=float(sale.total or 0),
+                method=sale.payment_method or "efectivo",
+                user_name=names.get(sale.user_id, "—"),
+                lines=[
+                    DaySaleLine(
+                        name=item.product.name if item.product else "—",
+                        quantity=float(item.quantity or 0),
+                        unit_price=float(item.unit_price or 0),
+                        subtotal=float(item.subtotal or 0),
+                    )
+                    for item in sale.items
+                ],
+            )
+            for sale in sales
+        ]

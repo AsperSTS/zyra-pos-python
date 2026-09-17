@@ -22,7 +22,7 @@ papelerías. Pago único, licencia de por vida. Compite con Eleventa, y poder
 | Área | Estado |
 |------|--------|
 | Modularización | ✅ `src/main.py` (2 449 líneas) → 60+ módulos en `src/zyra/` |
-| Sistema de diseño y UI responsive | ✅ Tokens, QSS global, breakpoints reales |
+| Sistema de diseño y UI responsive | ✅ v2: carbón + lima, contraste verificado por pruebas, íconos Phosphor |
 | Roles y permisos | ✅ Admin / cajero, con bloqueo en los servicios |
 | 4 carritos simultáneos | ✅ |
 | Alta rápida en caja | ✅ Con autocompletado y código interno automático |
@@ -36,7 +36,8 @@ papelerías. Pago único, licencia de por vida. Compite con Eleventa, y poder
 | Auditoría, bloqueo y expiración | ✅ |
 | Rendimiento | ✅ Catálogo 5× más rápido, N+1 eliminados |
 | Migración automática de esquema | ✅ Con respaldo previo, probada sobre una base real |
-| Pruebas | ✅ 206 |
+| Pruebas | ✅ 337 |
+| Guía de pantallas para usuarios | ✅ [PANTALLAS.md](PANTALLAS.md) |
 | **Impresión de códigos en PDF** | ❌ **No implementada** |
 | Impresión de tickets | ❌ No implementada |
 
@@ -91,6 +92,22 @@ literales hex. Eso es lo que se cambió.
 Breakpoints: `compacto` <1100 (sidebar colapsado a íconos), `mediano` 1100+,
 `amplio` 1400+, `extra` 1800+.
 
+**Versión 2 (inspirada en dashboards modernos):** fondo gris claro, superficies
+blancas, **una** tarjeta carbón por pantalla para la cifra principal y **lima**
+sólo como relleno de la acción principal (nunca como color de texto: no llega
+a 4.5:1 sobre blanco). `tests/test_theme.py` mide el contraste de cada par
+texto/fondo y truena si alguien baja un gris.
+
+- **Íconos:** `ui/icons.py` traduce nombres del negocio (`"cobrar"`, `"fiado"`)
+  a Phosphor vía `qtawesome`. Nada de emojis: dependen de la fuente de Windows
+  y salen en blanco y negro o como cuadros. `tests/test_ui_sin_emojis.py` lo
+  vigila y `tests/test_icons.py` verifica que cada nombre exista.
+- **Celdas con botones o insignias:** siempre con `helpers.centered()` y filas
+  de 48 px (`set_touch_mode`). El `padding` de las celdas en el QSS encoge los
+  widgets de celda: una columna con un botón de 32 px necesita ~64.
+- **Hojas locales con selector** (`QWidget#Nombre { … }`): una hoja sin selector
+  se hereda a todos los hijos y le gana a la global.
+
 ### Mapa de archivos
 
 ```
@@ -121,17 +138,21 @@ src/zyra/
 │   ├── sales_service.py      Cart, checkout
 │   ├── loans_service.py      Fiados y abonos
 │   ├── expenses_service.py   Gastos
-│   ├── reports_service.py    Agregados y CSV
+│   ├── dashboard_service.py  Datos del dashboard, alertas, comparaciones justas
+│   ├── reports_service.py    Reportes por rango (sin pandas) y CSV
 │   └── insights_service.py   Observaciones accionables
 ├── ui/
 │   ├── stylesheet.py         QSS global
 │   ├── responsive.py         Breakpoints, FlowLayout, ResponsiveGrid
 │   ├── main_window.py        Sidebar + stack + permisos
+│   ├── icons.py              Nombres del negocio → íconos Phosphor
 │   ├── widgets/              buttons · cards · charts · inputs · tables
+│   │                         · shortcut_bar
 │   ├── dialogs/              login · payment · product · quick_product
-│   │                         · stock_entry · abono
-│   └── views/                pos · dashboard · insights · inventory
-│                             · loans · reports · expenses
+│   │                         · stock_entry · abono · cash · credit
+│   │                         · barcodes · users · quick_tools
+│   └── views/                pos · cash · dashboard · insights · inventory
+│                             · loans · reports · expenses · settings
 └── migration/
     ├── cli.py                zyra-migrate
     └── eleventa/             source · mapping · importer
@@ -246,7 +267,7 @@ conda activate zyra_312_dev
 zyra --demo --debug                   # con datos y log completo
 zyra --log-sql                        # ver cada query
 zyra --data-dir /tmp/prueba           # base desechable
-pytest                                # 76 pruebas
+pytest                                # 337 pruebas
 ruff check src/zyra tests build
 ```
 
@@ -335,9 +356,10 @@ recupera con un unzip + decompilador, lo que importa en una app de pago único.
 
 **Producto**
 - Impresión de tickets (ESC/POS).
-- Corte de caja por cajero.
-- Respaldo/restauración desde la app.
-- Pantalla de gestión de usuarios (el servicio existe; falta la UI).
+- Asistente de primer arranque (dueño con correo y contraseña, o desde un
+  respaldo). Hoy se crea `ADMIN` con PIN 1234 y se pide cambiarlo.
+- Verificar tecla por tecla el mapa F1–F12 contra una instalación real de
+  Eleventa (`config/shortcuts.py`).
 
 **Técnico**
 - Las migraciones de esquema son propias, no Alembic. `zyra/data/migrations.py`
@@ -347,7 +369,8 @@ recupera con un unzip + decompilador, lo que importa en una app de pago único.
   crezca, que es lo que ha pasado; el día que haya que convertir datos, Alembic.
 - La pantalla de bitácora no existe: el servicio se consulta desde código.
 - Respaldo en la nube no implementado; `StorageBackend` deja el hueco listo.
-- Sin pruebas de UI (`pytest-qt` instalado pero sin usar).
+- Pocas pruebas de UI: los atajos repetidos y los íconos sí se prueban; las
+  pantallas se revisan con capturas `QT_QPA_PLATFORM=offscreen`.
 - `InsightsView` recalcula todo al entrar; con años de datos habría que cachear.
 
 ---
@@ -363,8 +386,12 @@ el archivo y se respalda lo que había. Ver [docs/RESPALDOS.md](docs/RESPALDOS.m
 
 **Seguridad** — Protege contra un empleado deshonesto, no contra un atacante
 técnico: la base es un SQLite en la misma PC. PINs con PBKDF2 (100 000
-iteraciones, sal por usuario), bloqueo tras 5 intentos, expiración de sesión a
-los 15 minutos y bitácora de auditoría no editable desde la app. Ver
+iteraciones, sal por usuario), bloqueo de 5 minutos tras varios intentos,
+expiración de sesión **opcional** (apagada por defecto: el control real es el
+corte de caja) y bitácora de auditoría no editable desde la app. Los permisos se
+revisan en los servicios: Reportes exige `ver_reportes`, editar un precio exige
+`cambiar_precio` y la existencia sólo cambia con movimientos que quedan en el
+historial. Ver
 [docs/SEGURIDAD.md](docs/SEGURIDAD.md).
 
 **Rendimiento** — El cuello de botella era N+1: el inventario hacía 3 013

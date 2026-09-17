@@ -129,3 +129,54 @@ def test_setup_inicial_detecta_pin_por_defecto(db):
     auth_service.login("ADMIN", "1234")
     auth_service.change_pin(auth_service.current_user_id(), "7391", current_pin="1234")
     assert auth_service.needs_initial_setup() is False
+
+
+# ── El dueño cuenta como administrador ───────────────────────────────────
+
+
+def _crear_dueno(nombre="DUEÑA", pin="7391"):
+    from zyra.data.database import session_scope
+    from zyra.data.models import User
+    from zyra.data.models.users import ROLE_OWNER
+
+    with session_scope() as db:
+        dueno = User(name=nombre, role=ROLE_OWNER)
+        dueno.set_pin(pin)
+        db.add(dueno)
+        db.flush()
+        return dueno.id
+
+
+def test_la_sesion_del_dueno_es_de_administrador(db):
+    _crear_dueno()
+
+    sesion = auth_service.login("DUEÑA", "7391")
+
+    assert sesion.is_admin
+
+
+def test_si_hay_dueno_no_se_crea_el_admin_por_defecto(db):
+    """Con dueño registrado, un ADMIN/1234 extra sería una puerta trasera."""
+    _crear_dueno()
+
+    assert auth_service.ensure_default_admin() is False
+
+
+def test_no_se_puede_desactivar_al_ultimo_con_acceso_total(db):
+    """Con un dueño y ningún admin, desactivarlo dejaría la app sin nadie."""
+    dueno_id = _crear_dueno()
+    auth_service.login("DUEÑA", "7391")
+
+    with pytest.raises(AuthError, match="único administrador"):
+        auth_service.set_active(dueno_id, False)
+
+
+def test_el_dueno_cambia_el_pin_de_un_empleado_sin_saber_el_actual(db):
+    _crear_dueno()
+    auth_service.login("DUEÑA", "7391")
+    cajero = auth_service.create_user("PEDRO", "5678")
+
+    auth_service.change_pin(cajero, "8264")
+
+    auth_service.logout()
+    assert auth_service.login("PEDRO", "8264").name == "PEDRO"

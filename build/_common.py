@@ -56,6 +56,9 @@ def base_arguments(version: str) -> list[str]:
         "--enable-plugin=pyside6",
         # matplotlib trae datos (fuentes, estilos) que no son importables.
         "--include-package-data=matplotlib",
+        # Los íconos son fuentes (.ttf) y un JSON con el mapa de nombres dentro
+        # de qtawesome: sin esto los botones salen sin ícono en el binario.
+        "--include-package-data=qtawesome",
         "--include-package=zyra",
         # SQLAlchemy resuelve dialectos por nombre en tiempo de ejecución, así
         # que el análisis estático no los ve.
@@ -69,6 +72,9 @@ def base_arguments(version: str) -> list[str]:
         "--nofollow-import-to=tkinter",
         "--nofollow-import-to=pytest",
         "--nofollow-import-to=IPython",
+        # Ya no es dependencia (Reportes agrupa en SQL). Si está instalado en el
+        # entorno, matplotlib lo importaría de forma opcional y sumaría ~100 MB.
+        "--nofollow-import-to=pandas",
     ]
 
 

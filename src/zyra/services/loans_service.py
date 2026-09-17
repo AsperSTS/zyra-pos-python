@@ -625,3 +625,19 @@ def preview_schedule(
             )
         )
     return rows
+
+
+def customer_names(limit: int = 200) -> list[str]:
+    """Nombres de clientes que ya tienen o tuvieron crédito, para autocompletar.
+
+    Así "DOÑA MARY" no se captura una vez como "DOÑA MARY" y otra como
+    "SRA MARY", que partiría su historial en dos clientes.
+    """
+    with session_scope() as session:
+        rows = (
+            session.query(Customer.name)
+            .order_by(Customer.name)
+            .limit(limit)
+            .all()
+        )
+        return [name for (name,) in rows if name]

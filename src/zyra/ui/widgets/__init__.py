@@ -3,6 +3,7 @@
 from zyra.ui.widgets.buttons import (
     BigActionButton,
     Button,
+    ChipButton,
     DangerButton,
     GhostButton,
     IconButton,
@@ -11,12 +12,18 @@ from zyra.ui.widgets.buttons import (
     SecondaryButton,
 )
 from zyra.ui.widgets.cards import (
+    AlertRow,
     Badge,
     Card,
+    DeltaPill,
     EmptyState,
+    IconBadge,
     KPICard,
     SectionCard,
+    SegmentedControl,
+    ShareRow,
     StatChip,
+    icon_label,
 )
 from zyra.ui.widgets.charts import MplCanvas
 from zyra.ui.widgets.inputs import (
@@ -42,6 +49,7 @@ __all__ = [
     "DangerButton",
     "IconButton",
     "BigActionButton",
+    "ChipButton",
     "NavButton",
     # tarjetas
     "Card",
@@ -50,6 +58,12 @@ __all__ = [
     "StatChip",
     "Badge",
     "EmptyState",
+    "AlertRow",
+    "DeltaPill",
+    "IconBadge",
+    "SegmentedControl",
+    "ShareRow",
+    "icon_label",
     # entradas
     "FormInput",
     "UpperLineEdit",

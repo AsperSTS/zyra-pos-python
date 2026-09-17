@@ -6,13 +6,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QLabel,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from zyra.config.theme import (
-    ACCENT_500,
     DANGER,
     DANGER_BG,
     INFO,
@@ -32,6 +32,7 @@ from zyra.services.insights_service import (
     Insight,
 )
 from zyra.ui.helpers import clear_layout, label
+from zyra.ui.icons import pixmap
 from zyra.ui.responsive import ResponsiveGrid
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import Card, EmptyState, KPICard, StyledCombo
@@ -57,13 +58,11 @@ class InsightCard(Card):
         layout.setContentsMargins(SPACE[5], SPACE[4], SPACE[5], SPACE[4])
         layout.setSpacing(SPACE[4])
 
-        icon = label(insight.icon)
-        icon.setStyleSheet(
-            f"font-size:22px; background:{background};"
-            f" border-radius:10px; padding:8px;"
-        )
+        icon = QLabel()
+        icon.setPixmap(pixmap(insight.icon, 22, accent))
+        icon.setStyleSheet(f"background:{background}; border-radius:12px;")
         icon.setAlignment(Qt.AlignCenter)
-        icon.setFixedSize(46, 46)
+        icon.setFixedSize(44, 44)
         layout.addWidget(icon, 0, Qt.AlignTop)
 
         column = QVBoxLayout()
@@ -129,19 +128,20 @@ class InsightsView(BaseView):
     def _render_metrics(self, days: int) -> None:
         metrics = insights_service.headline_metrics(days)
         cards = [
-            KPICard("Ventas", fmt_money(metrics.revenue), "💰", ACCENT_500,
-                    f"{metrics.tickets} tickets"),
-            KPICard("Utilidad", fmt_money(metrics.profit), "📈", SUCCESS,
-                    f"margen {metrics.margin_pct:.0f}%"),
-            KPICard("Gastos", fmt_money(metrics.expenses), "💸", DANGER),
+            KPICard("Ventas", fmt_money(metrics.revenue), "cobrar",
+                    subtitle=f"{metrics.tickets} tickets", hero=True),
+            KPICard("Utilidad", fmt_money(metrics.profit), "sube",
+                    subtitle=f"margen {metrics.margin_pct:.0f}%", tone="success"),
+            KPICard("Gastos", fmt_money(metrics.expenses), "gastos", tone="warning"),
             KPICard(
                 "Queda libre",
                 fmt_money(metrics.net),
-                "🏦",
-                SUCCESS if metrics.net >= 0 else DANGER,
-                "después de gastos",
+                "billetera",
+                accent=DANGER if metrics.net < 0 else "",
+                subtitle="después de gastos",
+                tone="danger" if metrics.net < 0 else "success",
             ),
-            KPICard("Ticket promedio", fmt_money(metrics.avg_ticket), "🧾", INFO),
+            KPICard("Ticket promedio", fmt_money(metrics.avg_ticket), "ticket"),
         ]
         self.metrics.set_widgets(cards)
 
@@ -152,7 +152,7 @@ class InsightsView(BaseView):
         if not results:
             self.insight_layout.addWidget(
                 EmptyState(
-                    "🔍",
+                    "buscar",
                     "Todavía no hay suficiente información",
                     "Registra ventas durante unos días y aquí aparecerán "
                     "observaciones sobre tu negocio.",

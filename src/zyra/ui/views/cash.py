@@ -10,7 +10,7 @@ from zyra.config.shortcuts import (
     ACTION_CASH_OUT,
     key_for,
 )
-from zyra.config.theme import ACCENT_500, DANGER, INFO, SPACE, SUCCESS, WARNING
+from zyra.config.theme import DANGER, SPACE, SUCCESS, WARNING
 from zyra.core.formatting import fmt_money
 from zyra.data.models.cash import CASH_IN, CASH_OUT
 from zyra.services import auth_service, cash_service
@@ -38,14 +38,14 @@ class CashView(BaseView):
         layout = self.build_root()
         header = self.build_header(layout)
 
-        self.btn_open = PrimaryButton("Abrir caja", "🔓")
+        self.btn_open = PrimaryButton("Abrir caja", "candado_abierto")
         self.btn_open.clicked.connect(self.open_register)
-        self.btn_in = SecondaryButton(f"Ingreso ({key_for(ACTION_CASH_IN)})", "＋")
+        self.btn_in = SecondaryButton(f"Ingreso ({key_for(ACTION_CASH_IN)})", "entrada")
         self.btn_in.clicked.connect(lambda: self.register_movement(CASH_IN))
-        self.btn_out = SecondaryButton(f"Retiro ({key_for(ACTION_CASH_OUT)})", "−")
+        self.btn_out = SecondaryButton(f"Retiro ({key_for(ACTION_CASH_OUT)})", "salida")
         self.btn_out.clicked.connect(lambda: self.register_movement(CASH_OUT))
         self.btn_close = PrimaryButton(
-            f"Hacer corte ({key_for(ACTION_CASH_CUT)})", "🧮", variant="dark"
+            f"Hacer corte ({key_for(ACTION_CASH_CUT)})", "calculadora", variant="dark"
         )
         self.btn_close.clicked.connect(self.close_register)
 
@@ -57,7 +57,7 @@ class CashView(BaseView):
 
         self.movements = TableWithEmptyState(
             ["HORA", "MOVIMIENTO", "MOTIVO", "QUIÉN", "MONTO"],
-            empty_icon="💵",
+            empty_icon="efectivo",
             empty_title="Sin movimientos de efectivo",
             empty_hint="Aquí aparecen los retiros e ingresos que no son ventas.",
             stretch_column=2,
@@ -72,7 +72,7 @@ class CashView(BaseView):
 
         self.history = TableWithEmptyState(
             ["ABIERTA", "CERRADA", "QUIÉN", "ESPERADO", "CONTADO", "DIFERENCIA"],
-            empty_icon="🧾",
+            empty_icon="ticket",
             empty_title="Todavía no hay cortes",
             empty_hint="El primer corte aparece aquí cuando cierres la caja.",
             stretch_column=2,
@@ -108,7 +108,12 @@ class CashView(BaseView):
             self.metrics.set_widgets(
                 [
                     KPICard(
-                        "Estado", "Cerrada", "🔒", DANGER, "Abre la caja para vender"
+                        "Estado de la caja",
+                        "Cerrada",
+                        "candado",
+                        accent=DANGER,
+                        subtitle="Ábrela con el fondo del día para poder vender",
+                        tone="danger",
                     )
                 ]
             )
@@ -117,19 +122,18 @@ class CashView(BaseView):
         # El esperado no se enseña aquí: contarlo con el número a la vista
         # convierte el corte en un trámite. Ver CloseRegisterDialog.
         cards = [
-            KPICard("Estado", "Abierta", "🔓", SUCCESS, session.opened_by_name),
-            KPICard("Fondo inicial", fmt_money(session.opening_amount), "🪙", INFO),
             KPICard(
                 "Ventas en efectivo",
                 fmt_money(session.cash_sales),
-                "💵",
-                ACCENT_500,
-                f"{session.ticket_count} tickets",
+                "efectivo",
+                subtitle=f"{session.ticket_count} tickets · abierta por {session.opened_by_name.title()}",
+                hero=True,
             ),
-            KPICard("Tarjeta", fmt_money(session.card_sales), "💳", INFO,
-                    "no entra al cajón"),
-            KPICard("Entradas", fmt_money(session.cash_in), "＋", SUCCESS),
-            KPICard("Salidas", fmt_money(session.cash_out), "−", WARNING),
+            KPICard("Fondo inicial", fmt_money(session.opening_amount), "moneda",
+                    subtitle=f"desde las {session.opened_at:%H:%M}"),
+            KPICard("Tarjeta", fmt_money(session.card_sales), "tarjeta", subtitle="no entra al cajón"),
+            KPICard("Entradas", fmt_money(session.cash_in), "entrada", tone="success"),
+            KPICard("Salidas", fmt_money(session.cash_out), "salida", tone="warning"),
         ]
         self.metrics.set_widgets(cards)
 

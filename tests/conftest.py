@@ -6,11 +6,24 @@ singleton, así que nada toca la base real del usuario.
 
 from __future__ import annotations
 
+import os
+
 import pytest
+
+# Sin pantalla: las pruebas que crean widgets corren igual en CI.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from zyra.config.settings import reload_settings
 from zyra.data.database import reset_db
 from zyra.services import auth_service
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Una sola QApplication para todas las pruebas que tocan Qt."""
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
 
 
 @pytest.fixture(autouse=True)

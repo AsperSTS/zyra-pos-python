@@ -414,9 +414,24 @@ def create_product(data: dict, assign_internal_code: bool = False) -> int:
 
 
 def update_product(product_id: int, data: dict) -> None:
+    """Edita un producto desde Inventario.
+
+    **La existencia no se toca aquí.** Antes el formulario de edición la
+    sobreescribía directo: 50 piezas se volvían 80 sin dejar rastro de quién
+    ni por qué, y el corte de inventario no cuadraba nunca. Ahora la
+    existencia sólo cambia con una entrada, merma o ajuste de
+    `stock_service`, que quedan en el historial.
+
+    **Los precios sí, pero con historial.** Si cambian, se registran como un
+    cambio de precio (y se exige el permiso `cambiar_precio`), igual que
+    cuando se cambian al recibir mercancía.
+    """
     auth_service.require("editar_producto")
     data = _normalize(data)
+    data.pop("stock", None)
     _validate(data)
+    new_sale = data.pop("sale_price", None)
+    new_cost = data.pop("cost_price", None)
 
     with session_scope() as session:
         product = session.get(Product, product_id)
@@ -429,9 +444,30 @@ def update_product(product_id: int, data: dict) -> None:
         )
         if clash:
             raise CatalogError(f"El código {data['barcode']} ya lo usa {clash.name}.")
+
+        sale_changed = new_sale is not None and abs(new_sale - (product.sale_price or 0.0)) > 0.004
+        cost_changed = new_cost is not None and abs(new_cost - (product.cost_price or 0.0)) > 0.004
+        price_changed = sale_changed or cost_changed
+        # Antes de tocar nada: sin permiso no debe quedar una edición a medias.
+        if price_changed:
+            auth_service.require("cambiar_precio")
+
         for key, value in data.items():
             setattr(product, key, value)
+        current_sale = product.sale_price
         logger.info(f"Producto editado: {product.name}")
+
+    if price_changed:
+        from zyra.services import stock_service
+        from zyra.services.stock_service import PRICE_ALL
+
+        stock_service.change_price(
+            product_id,
+            new_sale if new_sale is not None else current_sale,
+            PRICE_ALL,
+            new_cost_price=new_cost,
+            reason="Editado desde Inventario",
+        )
 
 
 def deactivate_product(product_id: int) -> None:
@@ -525,6 +561,13 @@ def list_categories() -> list[tuple[int, str]]:
 
 
 def get_or_create_category(name: str) -> int:
+    """La categoría con ese nombre; si no existe, la crea.
+
+    Para capturar una categoría nueva escribiéndola en el combo, sin pasar por
+    otra pantalla. Pide poder dar de alta productos (completo o rápido).
+    """
+    if not auth_service.can("alta_rapida_producto"):
+        auth_service.require("editar_producto")
     name = upper(name)
     if not name:
         raise CatalogError("El nombre de la categoría es obligatorio.")

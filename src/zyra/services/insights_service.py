@@ -51,7 +51,10 @@ class Insight(Serializable):
     detail: str
     action: str
     severity: str = SEVERITY_INFO
-    icon: str = "💡"
+    #: Nombre de ícono de `zyra.ui.icons` ("hielo", "fiado"…), no un emoji: el
+    #: emoji lo dibuja la fuente del sistema y en Windows sale distinto o vacío.
+    #: Un nombre también sirve igual a un cliente Flutter o web.
+    icon: str = "insights"
     #: Pesos que están en juego. Ordena la lista; 0 si no aplica.
     impact: float = 0.0
 
@@ -132,7 +135,7 @@ def _dead_stock(since: _dt.datetime) -> list[Insight]:
             ),
             action="Ponlos en oferta o déjalos de resurtir para liberar ese dinero.",
             severity=SEVERITY_WARNING if total > 1000 else SEVERITY_INFO,
-            icon="🧊",
+            icon="hielo",
             impact=total,
         )
     ]
@@ -166,7 +169,7 @@ def _negative_margin(since: _dt.datetime) -> list[Insight]:
             ),
             action="Sube el precio o revisa si el costo capturado está mal.",
             severity=SEVERITY_CRITICAL,
-            icon="🔻",
+            icon="baja",
             impact=sum(diff for _n, diff in losers) * 10,
         )
     ]
@@ -198,7 +201,7 @@ def _loans_overdue(since: _dt.datetime) -> list[Insight]:
             detail=f"{plural(len(old), 'cliente debe', 'clientes deben')} desde hace más de 30 días: {worst}.",
             action="Márcales o pásales un recordatorio; entre más tiempo pasa, menos se cobra.",
             severity=SEVERITY_CRITICAL if total > 500 else SEVERITY_WARNING,
-            icon="📒",
+            icon="fiado",
             impact=total,
         )
     ]
@@ -247,7 +250,7 @@ def _best_day_worst_day(since: _dt.datetime) -> list[Insight]:
                 f"los {DAYS_ES[worst]} puedes ahorrar en horario o personal."
             ),
             severity=SEVERITY_INFO,
-            icon="📅",
+            icon="calendario",
             impact=(averages[best] - averages[worst]) * 4,
         )
     ]
@@ -286,7 +289,7 @@ def _expenses_vs_profit(since: _dt.datetime) -> list[Insight]:
                 ),
                 action="Revisa los gastos más grandes o sube el margen de lo que más vendes.",
                 severity=SEVERITY_CRITICAL,
-                icon="⚠️",
+                icon="alerta",
                 impact=abs(net),
             )
         ]
@@ -302,7 +305,7 @@ def _expenses_vs_profit(since: _dt.datetime) -> list[Insight]:
                 ),
                 action="Identifica el gasto más grande que puedas recortar.",
                 severity=SEVERITY_WARNING,
-                icon="💸",
+                icon="billetera",
                 impact=expenses,
             )
         ]
@@ -316,7 +319,7 @@ def _expenses_vs_profit(since: _dt.datetime) -> list[Insight]:
             ),
             action="Buen margen. Considera reinvertir en el inventario que más rota.",
             severity=SEVERITY_GOOD,
-            icon="✅",
+            icon="ok",
             impact=net,
         )
     ]
@@ -356,7 +359,7 @@ def _out_of_stock_bestsellers(since: _dt.datetime) -> list[Insight]:
             ),
             action="Resurtir esto es lo que más rápido te devuelve dinero.",
             severity=SEVERITY_CRITICAL,
-            icon="📦",
+            icon="inventario",
             impact=lost,
         )
     ]
@@ -394,7 +397,7 @@ def _rising_costs(since: _dt.datetime) -> list[Insight]:
             ),
             action="Ajusta el precio de venta o busca otro proveedor.",
             severity=SEVERITY_WARNING,
-            icon="📉",
+            icon="baja",
             impact=sum(diff for _n, diff in squeezed) * 10,
         )
     ]
@@ -435,7 +438,7 @@ def _top_earner(since: _dt.datetime) -> list[Insight]:
             ),
             action="Tenlo siempre surtido y a la vista; es tu mejor producto.",
             severity=SEVERITY_GOOD,
-            icon="⭐",
+            icon="estrella",
             impact=row.profit,
         )
     ]

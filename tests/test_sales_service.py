@@ -97,3 +97,63 @@ def test_utilidad_usa_costo_congelado(caja):
     )
 
     assert sales_service.today_summary()["profit"] == pytest.approx(utilidad_original)
+
+
+# ── Montos rápidos de efectivo ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "total,esperado",
+    [
+        (187.0, [187.0, 190.0, 200.0, 500.0]),
+        (200.0, [200.0, 500.0, 1000.0]),
+        (45.5, [45.5, 50.0, 100.0, 200.0]),
+        (18.0, [18.0, 20.0, 50.0, 100.0]),
+        (1250.0, [1250.0, 1500.0, 2000.0]),
+    ],
+)
+def test_sugiere_los_billetes_con_que_se_suele_pagar(total, esperado):
+    assert sales_service.suggest_cash_amounts(total) == esperado
+
+
+def test_el_primer_monto_es_siempre_el_exacto():
+    assert sales_service.suggest_cash_amounts(333.33)[0] == 333.33
+
+
+def test_nunca_sugiere_menos_que_el_total():
+    for total in (1, 19.99, 99, 101, 499, 999.5, 2345):
+        assert all(m >= total for m in sales_service.suggest_cash_amounts(total))
+
+
+def test_sin_total_no_hay_sugerencias():
+    assert sales_service.suggest_cash_amounts(0) == []
+
+
+# ── Ventas del día (F3) ──────────────────────────────────────────────────
+
+
+def test_ventas_del_dia_con_renglones_y_cajero(caja):
+    cart = Cart()
+    cart.add(caja.find_for_sale("1001"), quantity=2)
+    cart.add(caja.find_for_sale("1002"))
+    sales_service.checkout(cart, "tarjeta", 55.0)
+
+    ventas = sales_service.sales_for_day()
+
+    assert len(ventas) == 1
+    venta = ventas[0]
+    assert venta.total == 55.0
+    assert venta.method == "tarjeta"
+    assert venta.user_name == "ADMIN"
+    assert venta.item_count == 3
+    assert {line.name for line in venta.lines} == {"REFRESCO", "GALLETAS"}
+
+
+def test_ventas_de_otro_dia_no_aparecen(caja):
+    import datetime as _dt
+
+    cart = Cart()
+    cart.add(caja.find_for_sale("1001"))
+    sales_service.checkout(cart, "efectivo", 20.0)
+
+    assert sales_service.sales_for_day(_dt.date.today() - _dt.timedelta(days=1)) == []

@@ -17,6 +17,7 @@ from zyra.config.theme import SPACE, SUCCESS
 from zyra.core.formatting import fmt_money
 from zyra.services import catalog_service
 from zyra.services.catalog_service import CatalogError, ProductRow
+from zyra.ui.dialogs.product import category_from
 from zyra.ui.helpers import error, label, warn
 from zyra.ui.widgets import (
     Card,
@@ -89,7 +90,7 @@ class QuickProductDialog(QDialog):
         buttons.setSpacing(SPACE[3])
         cancel = SecondaryButton("Cancelar")
         cancel.clicked.connect(self.reject)
-        self.btn_save = PrimaryButton("Crear y agregar", "＋")
+        self.btn_save = PrimaryButton("Crear y agregar", "agregar")
         self.btn_save.setDefault(True)
         self.btn_save.clicked.connect(self._save)
         buttons.addStretch()
@@ -155,7 +156,7 @@ class QuickProductDialog(QDialog):
             self.created = catalog_service.quick_create(
                 name=name,
                 sale_price=price,
-                category_id=self.cmb_category.currentData(),
+                category_id=category_from(self.cmb_category),
                 cost_price=self.inp_cost.value(),
                 stock=max(1.0, self.inp_quantity.value(1.0)),
             )

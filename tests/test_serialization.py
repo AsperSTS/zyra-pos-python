@@ -54,10 +54,19 @@ def _sample(annotation) -> object:
     DTOs anidados no se reconstruyeran — que fue exactamente el bug que se
     escapó: `Cart.lines` volvía como diccionarios en vez de `CartLine`.
     """
+    args = get_args(annotation)
+    if args and type(None) in args:
+        concreto = [arg for arg in args if arg is not type(None)]
+        if len(concreto) == 1:
+            return _sample(concreto[0])
+
     hint = str(annotation)
-    if "datetime" in hint:
+    # Por tipo, no por texto: `str(datetime.date)` contiene "datetime" y los
+    # campos `date` recibían un `datetime`, escondiendo el mismo bug en el
+    # decodificador.
+    if annotation is _dt.datetime or hint.endswith("datetime"):
         return _dt.datetime(2026, 8, 10, 9, 30, 15)
-    if "date" in hint:
+    if annotation is _dt.date or hint.endswith("date"):
         return _dt.date(2026, 8, 10)
     if hint.startswith("tuple"):
         return ("A", "B")

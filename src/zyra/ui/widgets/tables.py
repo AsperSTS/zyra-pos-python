@@ -66,6 +66,9 @@ class StyledTable(QTableWidget):
 
         El header usa ResizeToContents, que **ignora** `setColumnWidth`: una
         columna de sólo un botón acababa con ancho cero y el botón invisible.
+
+        Ojo: el `padding: 8px 12px` de las celdas en el QSS también encoge los
+        widgets de celda. Una columna con un botón de 32 px necesita ~64.
         """
         self.horizontalHeader().setSectionResizeMode(column, QHeaderView.Fixed)
         self.setColumnWidth(column, width)
@@ -92,7 +95,7 @@ class TableWithEmptyState(QWidget):
     def __init__(
         self,
         headers: list[str],
-        empty_icon: str = "📭",
+        empty_icon: str = "info",
         empty_title: str = "No hay nada que mostrar",
         empty_hint: str = "",
         stretch_column: int | None = None,
@@ -127,9 +130,6 @@ class TableWithEmptyState(QWidget):
         return self.table.selected_row()
 
     def set_empty_message(self, title: str, hint: str = "") -> None:
-        layout = self._empty.layout()
-        labels = [layout.itemAt(i).widget() for i in range(layout.count())]
-        if len(labels) > 1 and labels[1]:
-            labels[1].setText(title)
-        if hint and len(labels) > 2 and labels[2]:
-            labels[2].setText(hint)
+        self._empty.title_label.setText(title)
+        self._empty.hint_label.setText(hint)
+        self._empty.hint_label.setVisible(bool(hint))

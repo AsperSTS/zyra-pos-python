@@ -3,6 +3,10 @@
 La pantalla donde el dueño decide qué hacer con el precio cuando la mercancía
 nueva llegó más cara. Las tres opciones se explican con números concretos, no
 con jerga: "vas a ganar $X más por pieza" en vez de "estrategia de precio".
+
+**Ajuste de inventario = lo que contaste.** Antes pedía una "cantidad" que
+sólo podía ser positiva, así que un ajuste nunca podía corregir un faltante.
+Ahora pide cuántas piezas hay en el anaquel y la app calcula la diferencia.
 """
 
 from __future__ import annotations
@@ -86,18 +90,20 @@ class StockEntryDialog(QDialog):
 
         form.addRow("Movimiento:", self.cmb_move)
         form.addRow("Cantidad:", self.inp_quantity)
+        self._form = form
         form.addRow("Costo por pieza:", self.inp_cost)
         form.addRow("Proveedor:", self.inp_supplier)
         form.addRow("Nota:", self.inp_notes)
         layout.addLayout(form)
 
-        layout.addWidget(self._build_price_section())
+        self.price_card = self._build_price_section()
+        layout.addWidget(self.price_card)
 
         buttons = QHBoxLayout()
         buttons.addStretch()
         cancel = SecondaryButton("Cancelar")
         cancel.clicked.connect(self.reject)
-        self.btn_save = PrimaryButton("Registrar", "📥")
+        self.btn_save = PrimaryButton("Registrar entrada", "entrada")
         self.btn_save.setDefault(True)
         self.btn_save.clicked.connect(self._save)
         buttons.addWidget(cancel)
@@ -108,6 +114,11 @@ class StockEntryDialog(QDialog):
         self.inp_quantity.textChanged.connect(self._update_price_hint)
         self.inp_new_price.textChanged.connect(self._update_price_hint)
         self.cmb_move.currentIndexChanged.connect(self._update_visibility)
+
+        self.lbl_adjust = label("", role="caption")
+        self.lbl_adjust.setWordWrap(True)
+        layout.insertWidget(layout.indexOf(self.price_card), self.lbl_adjust)
+        self.inp_quantity.textChanged.connect(self._update_adjust_hint)
 
         self._update_visibility()
         self.inp_quantity.setFocus()
@@ -157,8 +168,27 @@ class StockEntryDialog(QDialog):
         return PRICE_KEEP
 
     def _update_visibility(self) -> None:
-        is_purchase = self.cmb_move.currentData() in (MOVE_PURCHASE, MOVE_RETURN)
-        self.inp_cost.setEnabled(is_purchase)
+        move = self.cmb_move.currentData()
+        is_purchase = move in (MOVE_PURCHASE, MOVE_RETURN)
+        # Costo y proveedor sólo significan algo si entra mercancía: en una
+        # merma o un conteo eran campos de más que confundían.
+        self._form.setRowVisible(self.inp_cost, is_purchase)
+        self._form.setRowVisible(self.inp_supplier, move == MOVE_PURCHASE)
+        # El precio sólo se decide cuando entra mercancía comprada.
+        self.price_card.setVisible(is_purchase)
+        self.lbl_adjust.setVisible(move == MOVE_ADJUST)
+
+        field_label = self._form.labelForField(self.inp_quantity)
+        texts = {
+            MOVE_ADJUST: ("Contaste:", "Guardar conteo", "¿Cuántas hay en el anaquel?"),
+            MOVE_LOSS: ("Piezas perdidas:", "Registrar merma", "0"),
+        }
+        caption, button, placeholder = texts.get(move, ("Cantidad:", "Registrar entrada", "0"))
+        if field_label is not None:
+            field_label.setText(caption)
+        self.btn_save.setText(button)
+        self.inp_quantity.setPlaceholderText(placeholder)
+        self._update_adjust_hint()
 
         changing = self._strategy() != PRICE_KEEP
         self.lbl_new_price.setVisible(changing)
@@ -207,7 +237,25 @@ class StockEntryDialog(QDialog):
 
     # ── Guardar ──────────────────────────────────────────────────────────
 
+    def _update_adjust_hint(self) -> None:
+        if self.cmb_move.currentData() != MOVE_ADJUST or not self.inp_quantity.text().strip():
+            self.lbl_adjust.setText("")
+            return
+        diferencia = self.inp_quantity.value() - (self.product.stock or 0)
+        if abs(diferencia) < 0.0005:
+            texto, color = "Coincide con el sistema: no hay nada que ajustar.", SUCCESS
+        elif diferencia < 0:
+            texto, color = f"Faltan {fmt_qty(-diferencia)} piezas contra el sistema.", DANGER
+        else:
+            texto, color = f"Sobran {fmt_qty(diferencia)} piezas contra el sistema.", WARNING
+        self.lbl_adjust.setText(texto)
+        self.lbl_adjust.setStyleSheet(f"color:{color}; font-weight:600;")
+
     def _save(self) -> None:
+        if self.cmb_move.currentData() == MOVE_ADJUST:
+            self._save_count()
+            return
+
         quantity = self.inp_quantity.value()
         if quantity <= 0:
             warn(self, "Falta la cantidad", "¿Cuántas piezas entraron?")
@@ -238,4 +286,22 @@ class StockEntryDialog(QDialog):
             error(self, "Error", str(exc))
             return
 
+        self.accept()
+
+    def _save_count(self) -> None:
+        if not self.inp_quantity.text().strip():
+            warn(self, "Falta el conteo", "Escribe cuántas piezas contaste, aunque sea 0.")
+            self.inp_quantity.setFocus()
+            return
+        try:
+            stock_service.adjust_stock(self.product.id, self.inp_quantity.value(), self.inp_notes.text())
+        except StockError as exc:
+            warn(self, "No se pudo ajustar", str(exc))
+            return
+        except Exception as exc:
+            from loguru import logger
+
+            logger.exception("Error ajustando existencia")
+            error(self, "Error", str(exc))
+            return
         self.accept()
