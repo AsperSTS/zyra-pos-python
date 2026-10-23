@@ -14,6 +14,13 @@ from zyra.ui.helpers import label
 from zyra.ui.responsive import ResponsiveMixin
 
 
+def _today():
+    """Hoy. Aparte para que una prueba pueda cambiarlo."""
+    import datetime as _dt
+
+    return _dt.date.today()
+
+
 class BaseView(ResponsiveMixin, QWidget):
     """Vista con encabezado, `refresh()` y reacción a breakpoints."""
 
@@ -49,7 +56,7 @@ class BaseView(ResponsiveMixin, QWidget):
             column.addWidget(label(self.title, role="title"))
             if self.subtitle:
                 column.addWidget(label(self.subtitle, role="subtitle"))
-            row.addLayout(column)
+            row.addLayout(column, 1)
 
         row.addStretch()
         layout.addLayout(row)
@@ -57,12 +64,32 @@ class BaseView(ResponsiveMixin, QWidget):
 
     # ── Ciclo de vida ────────────────────────────────────────────────────
 
+    #: Una vista que solo depende de los DATOS puede ponerlo en True: al volver a entrar no se recalcula si no hubo ninguna
+    #: escritura a la base (ni cambió el día) desde la última vez. Las que muestran la hora o tienen su propio temporizador
+    #: se quedan en False y recargan siempre.
+    cache_by_revision = False
+    _drawn_with: tuple | None = None
+
     def refresh(self) -> None:
         """Recarga los datos. Se invoca al navegar hacia la vista."""
 
+    def invalidate(self) -> None:
+        """Obliga a recalcular la próxima vez que se entre (cambió algo que no pasa por la base: permisos, ajustes)."""
+        self._drawn_with = None
+
+    def _data_key(self) -> tuple:
+        from zyra.data import revision
+
+        return (revision.current(), _today())
+
     def on_enter(self) -> None:
-        """Se entró a la vista. Por defecto, recarga."""
+        """Se entró a la vista. Recarga, salvo que la vista lo permita y nada haya cambiado."""
+        if self.cache_by_revision and self._drawn_with == self._data_key():
+            return
+        key = self._data_key()  # antes de leer: si algo cambia mientras se recarga, la próxima vez se recalcula
         self.refresh()
+        if self.cache_by_revision:
+            self._drawn_with = key
 
     def on_leave(self) -> None:
         """Se salió de la vista. Para detener timers o soltar recursos."""

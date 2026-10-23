@@ -96,7 +96,14 @@ class FlowLayout(QLayout):
         self._layout(rect, apply=True)
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return self.minimumSize()
+        # Su tamaño natural es una sola fila. Con el mínimo como sugerencia, Qt
+        # calculaba la altura para el ancho más chico y apilaba los chips en tres
+        # renglones (142 px) aunque caben en uno: el diálogo de abono medía 574.
+        natural = sum(item.sizeHint().width() for item in self._items)
+        natural += self._spacing * max(0, len(self._items) - 1)
+        margins = self.contentsMargins()
+        width = natural + margins.left() + margins.right()
+        return QSize(width, self.heightForWidth(width))
 
     def minimumSize(self) -> QSize:  # noqa: N802
         size = QSize()
@@ -119,7 +126,9 @@ class FlowLayout(QLayout):
         for item in self._items:
             hint = item.sizeHint()
             next_x = x + hint.width() + self._spacing
-            if next_x - self._spacing > effective.right() and line_height > 0:
+            # QRect.right() es inclusivo: comparar contra x + ancho evita que un renglón
+            # que cabe justo (502 px en tres chips de 162) se parta por un píxel.
+            if next_x - self._spacing > effective.x() + effective.width() and line_height > 0:
                 x = effective.x()
                 y += line_height + self._spacing
                 next_x = x + hint.width() + self._spacing
@@ -130,6 +139,35 @@ class FlowLayout(QLayout):
             line_height = max(line_height, hint.height())
 
         return y + line_height - rect.y() + margins.bottom()
+
+
+class FlowRow(QWidget):
+    """Fila que salta de línea y comunica al padre el alto necesario."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._flow = FlowLayout(self, margin=0, spacing=SPACE[3])
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+
+    def add(self, widget: QWidget) -> None:
+        self._flow.addWidget(widget)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._flow.heightForWidth(width)
+
+    def sizeHint(self):  # noqa: N802
+        hint = self._flow.sizeHint()
+        hint.setHeight(self.heightForWidth(max(self.width(), 400)))
+        return hint
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        needed = self.heightForWidth(self.width())
+        if needed != self.minimumHeight():
+            self.setMinimumHeight(needed)
 
 
 class ResponsiveGrid(QWidget):
@@ -149,7 +187,7 @@ class ResponsiveGrid(QWidget):
     def set_widgets(self, widgets: list[QWidget]) -> None:
         for widget in self._widgets:
             self._grid.removeWidget(widget)
-            widget.setParent(None)
+            widget.hide()
             widget.deleteLater()
         self._widgets = list(widgets)
         self._columns = 0
@@ -163,7 +201,7 @@ class ResponsiveGrid(QWidget):
         if not self._widgets:
             return
         available = max(self.width(), self._min_item_width)
-        columns = max(1, available // self._min_item_width)
+        columns = max(1, (available + self._grid.spacing()) // (self._min_item_width + self._grid.spacing()))
         columns = min(columns, len(self._widgets))
         if columns == self._columns:
             return
@@ -175,3 +213,5 @@ class ResponsiveGrid(QWidget):
             self._grid.addWidget(widget, index // columns, index % columns)
         for column in range(self._grid.columnCount()):
             self._grid.setColumnStretch(column, 1 if column < columns else 0)
+        self._grid.invalidate()
+        self.updateGeometry()

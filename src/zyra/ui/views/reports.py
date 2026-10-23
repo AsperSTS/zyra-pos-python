@@ -14,6 +14,9 @@
    mes para quien quiere los números exactos.
 
 Todo sale de `reports_service.build()`; la vista no arma consultas.
+
+La pantalla **no tiene scroll**: el rango, las cifras y la gráfica siempre
+están a la vista, y el resto se reparte en pestañas.
 """
 
 from __future__ import annotations
@@ -21,13 +24,12 @@ from __future__ import annotations
 import datetime as _dt
 
 from loguru import logger
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
     QDateEdit,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
-    QScrollArea,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -37,6 +39,7 @@ from zyra.core.formatting import (
     DAYS_SHORT_ES,
     fmt_date_short,
     fmt_money,
+    fmt_money_short,
     fmt_percent,
     fmt_qty,
 )
@@ -57,7 +60,8 @@ from zyra.ui.helpers import (
     label,
     money_cell,
 )
-from zyra.ui.responsive import ResponsiveGrid
+from zyra.ui.pdf_export import PdfExportController
+from zyra.ui.responsive import FlowRow, ResponsiveGrid
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import (
     Card,
@@ -73,6 +77,17 @@ from zyra.ui.widgets import (
 from zyra.ui.widgets.charts import draw_bars
 
 PRESET_CUSTOM = "otro"
+#: Etiquetas cortas para que el rango, las fechas y la agrupación quepan en un
+#: renglón. La etiqueta larga va en el tooltip.
+SHORT_PRESET_LABELS = {
+    "hoy": "Hoy",
+    "7d": "7 días",
+    "30d": "30 días",
+    "mes": "Mes",
+    "mes_pasado": "Mes ant.",
+    "anio": "Año",
+}
+SHORT_GROUP_LABELS = {"dia": "Día", "semana": "Semana", "mes": "Mes"}
 GROUP_TITLES = {"dia": "Ventas por día", "semana": "Ventas por semana", "mes": "Ventas por mes"}
 DETAIL_TITLES = {"dia": "Detalle por día", "semana": "Detalle por semana", "mes": "Detalle por mes"}
 #: Renglones visibles del detalle antes de que la tabla use su propio scroll.
@@ -80,6 +95,7 @@ DETAIL_VISIBLE_ROWS = 12
 
 
 class ReportsView(BaseView):
+    cache_by_revision = True  # solo depende de los datos: si nada cambió desde la última vez, no se recalcula
     title = "Reportes"
     subtitle = "Ventas, utilidad y gastos entre dos fechas"
     required_permission = "ver_reportes"
@@ -89,26 +105,13 @@ class ReportsView(BaseView):
         self._report: SalesReport | None = None
         self._loading = False
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        outer.addWidget(scroll)
-
-        container = QWidget()
         # Con selector: una hoja sin selector se hereda a todos los hijos.
-        container.setObjectName("ReportsContent")
-        container.setStyleSheet("QWidget#ReportsContent { background: transparent; }")
-        scroll.viewport().setObjectName("ReportsViewport")
-        scroll.viewport().setStyleSheet("QWidget#ReportsViewport { background: transparent; }")
-        scroll.setWidget(container)
-
-        layout = QVBoxLayout(container)
+        self.setObjectName("ReportsContent")
+        self.setStyleSheet("QWidget#ReportsContent { background: transparent; }")
+        layout = QVBoxLayout(self)
         padding = self.breakpoint.content_padding
-        layout.setContentsMargins(padding, SPACE[5], padding, padding)
-        layout.setSpacing(SPACE[4])
+        layout.setContentsMargins(padding, SPACE[4], padding, padding)
+        layout.setSpacing(SPACE[3])
         self._root = layout
 
         header = self.build_header(layout)
@@ -116,69 +119,91 @@ class ReportsView(BaseView):
         self.btn_export.setToolTip("Guardar cada venta del rango en un archivo para Excel")
         self.btn_export.clicked.connect(self._export)
         header.addWidget(self.btn_export)
+        self._pdf_export = PdfExportController(self)
+        self.btn_pdf = SecondaryButton("PDF", "exportar")
+        self.btn_pdf.setEnabled(False)
+        self.btn_pdf.setAccessibleName("Guardar reporte del negocio en PDF")
+        self.btn_pdf.clicked.connect(self._save_pdf)
+        header.addWidget(self.btn_pdf)
 
         layout.addWidget(self._build_filters())
 
-        self.metrics = ResponsiveGrid(min_item_width=200)
-        layout.addWidget(self.metrics)
+        # Las seis cifras tienen su pestaña: dos filas sobre la gráfica
+        # quitaban el espacio necesario para leerla en monitores pequeños.
+        self.metrics = ResponsiveGrid(min_item_width=230)
 
         self.chart_card = SectionCard("Ventas por día", "", "reportes")
         self.lbl_best = label("", role="caption")
         self.chart_card.header_layout().addWidget(self.lbl_best)
-        self.canvas = MplCanvas(10, 3)
-        self.canvas.setMinimumHeight(260)
+        self.canvas = MplCanvas(10, 2.6)
+        self.canvas.setMinimumHeight(110)
         self.chart_card.content_layout().addWidget(self.canvas)
-        layout.addWidget(self.chart_card)
-
-        layout.addLayout(self._build_breakdowns())
 
         self.detail_card = SectionCard("Detalle por día", "", "calendario")
         self.tbl_detail = StyledTable(
-            ["PERÍODO", "TICKETS", "VENTAS", "COSTO", "UTILIDAD", "MARGEN"],
+            ["PERÍODO", "TICKETS", "VENTAS", "DEVUELTO", "COSTO", "UTILIDAD", "MARGEN"],
             stretch_column=0,
-            numeric_columns=(1, 2, 3, 4, 5),
+            numeric_columns=(1, 2, 3, 4, 5, 6),
         )
         self.detail_card.content_layout().addWidget(self.tbl_detail)
-        layout.addWidget(self.detail_card)
-        layout.addStretch()
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(_page(self.metrics), "Resumen")
+        self.tabs.addTab(_page(self.chart_card), "Gráfica")
+        self.tabs.addTab(_page(self._build_breakdowns()), "Productos y pagos")
+        self.tabs.addTab(_page(self.detail_card), "Detalle")
+        layout.addWidget(self.tabs, 1)
 
         self._apply_preset(PRESET_30_DAYS, refresh=False)
 
     # ── Construcción ─────────────────────────────────────────────────────
 
     def _build_filters(self) -> Card:
-        """Dos renglones: en uno solo, a 1440 px la pantalla se desbordaba."""
+        """Rango, fechas y agrupación en **un** renglón que salta de línea sólo
+        si no cabe.
+
+        Antes eran dos renglones fijos: en un monitor de 720 px de alto se
+        comían el espacio de la gráfica y la segunda fila de tarjetas quedaba
+        recortada. Con etiquetas cortas cabe en uno desde 1280 px.
+        """
         card = Card(elevated=False)
         column = QVBoxLayout(card)
         column.setContentsMargins(SPACE[4], SPACE[3], SPACE[4], SPACE[3])
-        column.setSpacing(SPACE[3])
 
-        top = QHBoxLayout()
-        top.setSpacing(SPACE[3])
+        row = FlowRow()
         self.presets = SegmentedControl(
-            [*PRESET_LABELS.items(), (PRESET_CUSTOM, "Otro rango")], PRESET_30_DAYS
+            [(key, SHORT_PRESET_LABELS[key]) for key in PRESET_LABELS] + [(PRESET_CUSTOM, "Otro")],
+            PRESET_30_DAYS,
         )
+        for key, button in self.presets._buttons.items():
+            button.setToolTip(PRESET_LABELS.get(key, "Elija las fechas manualmente"))
         self.presets.changed.connect(self._on_preset)
-        top.addWidget(self.presets)
-        top.addStretch()
-        column.addLayout(top)
+        row.add(self.presets)
 
-        bottom = QHBoxLayout()
-        bottom.setSpacing(SPACE[2])
         self.date_from = _date_edit()
         self.date_to = _date_edit()
+        self.date_from.setToolTip("Desde")
+        self.date_to.setToolTip("Hasta")
         for widget in (self.date_from, self.date_to):
             widget.dateChanged.connect(self._on_dates_edited)
-        bottom.addWidget(label("Del", role="caption"))
-        bottom.addWidget(self.date_from)
-        bottom.addWidget(label("al", role="caption"))
-        bottom.addWidget(self.date_to)
-        bottom.addStretch()
-        bottom.addWidget(label("Agrupar", role="caption"))
-        self.groups = SegmentedControl(list(GROUP_LABELS.items()), GROUP_DAY)
+        fechas = QWidget()
+        fechas_layout = QHBoxLayout(fechas)
+        fechas_layout.setContentsMargins(0, 0, 0, 0)
+        fechas_layout.setSpacing(SPACE[1])
+        fechas_layout.addWidget(self.date_from)
+        fechas_layout.addWidget(label("a", role="caption"))
+        fechas_layout.addWidget(self.date_to)
+        row.add(fechas)
+
+        self.groups = SegmentedControl(
+            [(key, SHORT_GROUP_LABELS[key]) for key in GROUP_LABELS], GROUP_DAY
+        )
+        for key, button in self.groups._buttons.items():
+            button.setToolTip(f"Agrupar {GROUP_LABELS[key].lower()}")
         self.groups.changed.connect(lambda _key: self.refresh())
-        bottom.addWidget(self.groups)
-        column.addLayout(bottom)
+        row.add(self.groups)
+
+        column.addWidget(row)
         return card
 
     def _build_breakdowns(self) -> QHBoxLayout:
@@ -189,13 +214,13 @@ class ReportsView(BaseView):
         self.tbl_top = StyledTable(
             ["PRODUCTO", "PIEZAS", "VENTAS", "UTILIDAD"], stretch_column=0, numeric_columns=(1, 2, 3)
         )
-        self.tbl_top.setMinimumHeight(250)
+        self.tbl_top.setMinimumHeight(96)
         self.top_card.content_layout().addWidget(self.tbl_top)
-        self.empty_top = EmptyState("estrella", "Sin ventas en este rango", "Prueba con un rango más amplio.")
+        self.empty_top = EmptyState("estrella", "Sin ventas en este rango", "Pruebe con un rango más amplio.")
         self.top_card.content_layout().addWidget(self.empty_top)
         row.addWidget(self.top_card, 5)
 
-        self.payments_card = SectionCard("Formas de pago", "Cómo te pagaron", "billetera")
+        self.payments_card = SectionCard("Formas de pago", "Ventas netas · método original", "billetera")
         self.payments_layout = QVBoxLayout()
         self.payments_layout.setSpacing(SPACE[3])
         self.payments_card.content_layout().addLayout(self.payments_layout)
@@ -237,10 +262,16 @@ class ReportsView(BaseView):
         if self._loading:
             return
         start, end = self._range()
+        self.btn_pdf.setEnabled(False)
         try:
-            report = reports_service.build(start, end, self.groups.current())
+            preset = self.presets.current()
+            if preset != PRESET_CUSTOM and (start, end) != reports_service.range_for(preset):
+                self._apply_preset(preset, refresh=False)
+                start, end = self._range()
+            report = reports_service.build(start, end, self.groups.current(), preset=preset)
         except Exception:
             logger.exception("Error generando el reporte")
+            self._report = None
             return
         self._report = report
         self._render_metrics(report)
@@ -248,17 +279,20 @@ class ReportsView(BaseView):
         self._render_top(report)
         self._render_payments(report)
         self._render_detail(report)
+        self.btn_pdf.setEnabled(True)
 
     def _render_metrics(self, report: SalesReport) -> None:
-        comparacion = f"vs {_span(report.previous_from, report.previous_to)}"
+        # Corto a propósito: en una tarjeta de 200 px, "vs 20 jul – 18 ago" se
+        # cortaba a la mitad. Las fechas exactas van en el tooltip.
+        comparacion = report.window.comparison_label if report.window is not None else (
+            f"vs. {report.days} días" if report.days > 1 else "vs. ayer")
 
         def subtitle(metric, fallback: str) -> str:
             return comparacion if metric.change_pct is not None else fallback
 
-        self.metrics.set_widgets(
-            [
+        tarjetas = [
                 KPICard(
-                    "Ventas",
+                    "Ventas netas",
                     fmt_money(report.revenue.value),
                     "cobrar",
                     trend=report.revenue.change_pct,
@@ -269,16 +303,16 @@ class ReportsView(BaseView):
                     "Utilidad",
                     fmt_money(report.profit.value),
                     "sube",
-                    tone="success",
+                    tone="danger" if report.profit.value < 0 else "success",
                     trend=report.profit.change_pct,
-                    subtitle=f"margen {fmt_percent(report.margin_pct)}",
+                    subtitle=f"margen {fmt_percent(report.margin_pct)}" if report.margin_pct is not None else "sin base para margen",
                 ),
                 KPICard(
                     "Tickets",
                     fmt_qty(report.tickets.value),
                     "ticket",
                     trend=report.tickets.change_pct,
-                    subtitle=f"promedio {fmt_money(report.avg_ticket.value)}",
+                    subtitle=f"promedio {fmt_money_short(report.avg_ticket.value)}",
                 ),
                 KPICard(
                     "Gastos",
@@ -288,27 +322,40 @@ class ReportsView(BaseView):
                     subtitle="registrados en Gastos",
                 ),
                 KPICard(
-                    "Te quedó",
+                    "Utilidad neta",
                     fmt_money(report.net),
                     "billetera",
                     accent=DANGER if report.net < 0 else "",
                     tone="danger" if report.net < 0 else "success",
                     subtitle="utilidad menos gastos",
                 ),
-            ]
-        )
+        ]
+        if report.refunds:
+            # Sólo cuando hubo: una tarjeta en cero es ruido.
+            tarjetas.insert(
+                1,
+                KPICard(
+                    "Devoluciones",
+                    fmt_money(report.refunds),
+                    "flecha_izquierda",
+                    tone="danger",
+                    accent=DANGER,
+                    subtitle=f"de {fmt_money(report.gross_revenue)} cobrados",
+                ),
+            )
+        self.metrics.set_widgets(tarjetas)
 
     def _render_chart(self, report: SalesReport) -> None:
         if self.chart_card.title_label is not None:
             self.chart_card.title_label.setText(GROUP_TITLES.get(report.group, "Ventas"))
         mejor = report.best_row
         self.lbl_best.setText(
-            f"Mejor {_group_noun(report.group)}: {mejor.label} · {fmt_money(mejor.revenue)}" if mejor else ""
+            f"Mejor {_group_noun(report.group)}: {mejor.label} · {fmt_money(mejor.net_revenue)}" if mejor else ""
         )
         draw_bars(
             self.canvas,
             [row.label for row in report.rows],
-            [row.revenue for row in report.rows],
+            [row.net_revenue for row in report.rows],
             [row is mejor for row in report.rows],
         )
 
@@ -341,20 +388,27 @@ class ReportsView(BaseView):
         tabla = self.tbl_detail
         tabla.setRowCount(len(filas))
         for row, fila in enumerate(filas):
-            vacio = not fila.tickets
+            vacio = not fila.tickets and not fila.refunded
             gris = NEUTRAL_500 if vacio else None
             tabla.setItem(row, 0, cell(_row_label(fila, report.group), color=gris))
             tabla.setItem(row, 1, cell(fmt_qty(fila.tickets), color=gris, align=ALIGN_RIGHT))
-            tabla.setItem(row, 2, money_cell(fila.revenue, color=gris, bold=not vacio))
-            tabla.setItem(row, 3, money_cell(fila.cost, color=gris))
-            tabla.setItem(row, 4, money_cell(fila.profit, color=gris or SUCCESS, bold=not vacio))
-            tabla.setItem(row, 5, cell("—" if vacio else fmt_percent(fila.margin_pct), color=gris, align=ALIGN_RIGHT))
+            tabla.setItem(row, 2, money_cell(fila.net_revenue, color=gris, bold=not vacio))
+            tabla.setItem(
+                row, 3, money_cell(fila.refunded, color=gris or (DANGER if fila.refunded else NEUTRAL_500))
+            )
+            tabla.setItem(row, 4, money_cell(fila.cost, color=gris))
+            tabla.setItem(row, 5, money_cell(fila.profit, color=gris or (DANGER if fila.profit < 0 else SUCCESS), bold=not vacio))
+            tabla.setItem(row, 6, cell("—" if fila.margin_pct is None else fmt_percent(fila.margin_pct), color=gris, align=ALIGN_RIGHT))
 
-        visibles = min(max(len(filas), 1), DETAIL_VISIBLE_ROWS)
-        alto_fila = tabla.verticalHeader().defaultSectionSize()
-        tabla.setFixedHeight(tabla.horizontalHeader().sizeHint().height() + visibles * alto_fila + 4)
 
     # ── Acciones ─────────────────────────────────────────────────────────
+
+    def _save_pdf(self) -> None:
+        if self._report is not None:
+            self._pdf_export.save(self._report.window, self._report.group)
+
+    def on_leave(self) -> None:
+        self._pdf_export.cancel()
 
     def _export(self) -> None:
         start, end = self._range()
@@ -371,14 +425,14 @@ class ReportsView(BaseView):
 
     def on_breakpoint_changed(self, breakpoint: Breakpoint, previous: Breakpoint | None) -> None:
         padding = breakpoint.content_padding
-        self._root.setContentsMargins(padding, SPACE[5], padding, padding)
+        self._root.setContentsMargins(padding, SPACE[4], padding, padding)
 
 
 def _date_edit() -> QDateEdit:
     widget = QDateEdit()
     widget.setCalendarPopup(True)
     widget.setDisplayFormat("dd/MM/yyyy")
-    widget.setMinimumWidth(160)
+    widget.setMinimumWidth(138)
     return widget
 
 
@@ -399,3 +453,15 @@ def _row_label(row, group: str) -> str:
     if group == "mes":
         return row.label.capitalize()
     return f"{DAYS_SHORT_ES[row.start.weekday()].capitalize()} {row.label}"
+
+
+def _page(widget_or_layout) -> QWidget:
+    """Envuelve una tarjeta o un layout para usarlo como pestaña."""
+    page = QWidget()
+    wrapper = QVBoxLayout(page)
+    wrapper.setContentsMargins(0, SPACE[3], 0, 0)
+    if isinstance(widget_or_layout, QWidget):
+        wrapper.addWidget(widget_or_layout)
+    else:
+        wrapper.addLayout(widget_or_layout)
+    return page

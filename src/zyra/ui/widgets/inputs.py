@@ -10,7 +10,7 @@ Dos cosas específicas del dominio viven aquí:
 
 from __future__ import annotations
 
-from PySide6.QtCore import QStringListModel, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QStringListModel, Qt, Signal
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QComboBox, QCompleter, QLineEdit
 
@@ -107,7 +107,7 @@ class SearchLineEdit(QLineEdit):
         self.setClearButtonEnabled(True)
 
 
-class ScanLineEdit(QLineEdit):
+class ScanLineEdit(UpperLineEdit):
     """Entrada de la caja: acepta lector de barras y tecleo humano.
 
     Un lector de barras se comporta como un teclado que escribe muy rápido y
@@ -128,23 +128,58 @@ class ScanLineEdit(QLineEdit):
         super().__init__(parent)
         self.setPlaceholderText(placeholder)
         self.setProperty("role", "scan")
-        self._last_keystroke = QTimer()
         self._intervals: list[int] = []
         self._elapsed = None
+        self.textChanged.connect(self._reset_if_empty)
         self.returnPressed.connect(self._on_return)
+
+    def event(self, event) -> bool:
+        # Algunos lectores terminan con Tab. El Tab humano conserva el cambio
+        # de foco; sólo se consume si el texto completo parece un escaneo.
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Tab and self._looks_scanned():
+            self._on_return()
+            event.accept()
+            return True
+        return super().event(event)
 
     def keyPressEvent(self, event) -> None:
         import time
 
-        now = time.perf_counter() * 1000
-        if self._elapsed is not None:
-            self._intervals.append(int(now - self._elapsed))
-        self._elapsed = now
+        if event.key() in (Qt.Key_Backspace, Qt.Key_Delete) or self.hasSelectedText():
+            self._reset_timing()
+        if event.text().isprintable() and not event.modifiers() & (
+            Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+        ):
+            now = time.perf_counter() * 1000
+            if self._elapsed is not None:
+                interval = int(now - self._elapsed)
+                if interval > SCANNER_MAX_INTERVAL_MS:
+                    self._reset_timing()
+                else:
+                    self._intervals.append(interval)
+            self._elapsed = now
         super().keyPressEvent(event)
+
+    def _reset_timing(self) -> None:
+        self._intervals.clear()
+        self._elapsed = None
+
+    def _reset_if_empty(self, text: str) -> None:
+        if not text:
+            self._reset_timing()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - API de Qt
+        self._reset_timing()
+        super().focusOutEvent(event)
 
     def _looks_scanned(self) -> bool:
         text = self.text().strip()
-        if len(text) < SCANNER_MIN_LENGTH or not self._intervals:
+        if len(text) < SCANNER_MIN_LENGTH or len(self._intervals) < len(text) - 1:
+            return False
+        # Un código de barras nunca trae espacios. Sin esta regla, alguien que
+        # teclea rápido "chile piquin" era tratado como lector y la app decía
+        # "el código chile piquin no está registrado".
+        if " " in text:
             return False
         # La mediana aguanta mejor la primera pausa (el cajero apunta el lector).
         ordered = sorted(self._intervals)
@@ -153,11 +188,10 @@ class ScanLineEdit(QLineEdit):
 
     def _on_return(self) -> None:
         text = self.text().strip()
+        scanned = self._looks_scanned()
+        self._reset_timing()
         if not text:
             return
-        scanned = self._looks_scanned()
-        self._intervals.clear()
-        self._elapsed = None
         if scanned:
             self.scanned.emit(text)
         else:
@@ -165,8 +199,7 @@ class ScanLineEdit(QLineEdit):
 
     def reset(self) -> None:
         self.clear()
-        self._intervals.clear()
-        self._elapsed = None
+        self._reset_timing()
         self.setFocus()
 
 

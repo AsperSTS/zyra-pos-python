@@ -25,6 +25,7 @@ AUDIT_LOCKOUT = "sesion.bloqueada"
 
 AUDIT_SALE = "venta.cobrar"
 AUDIT_SALE_VOID = "venta.cancelar"
+AUDIT_REFUND = "venta.devolucion"
 
 AUDIT_STOCK_ENTRY = "inventario.entrada"
 AUDIT_STOCK_ADJUST = "inventario.ajuste"
@@ -43,6 +44,7 @@ AUDIT_EXPENSE_DELETE = "gasto.borrar"
 
 AUDIT_BACKUP = "respaldo.crear"
 AUDIT_RESTORE = "respaldo.restaurar"
+AUDIT_REPORT_EXPORT = "reporte.pdf.exportar"
 
 AUDIT_LABELS = {
     AUDIT_LOGIN: "Inició sesión",
@@ -51,6 +53,7 @@ AUDIT_LABELS = {
     AUDIT_LOCKOUT: "Usuario bloqueado por intentos fallidos",
     AUDIT_SALE: "Cobró una venta",
     AUDIT_SALE_VOID: "Canceló una venta",
+    AUDIT_REFUND: "Registró una devolución",
     AUDIT_STOCK_ENTRY: "Registró entrada de mercancía",
     AUDIT_STOCK_ADJUST: "Ajustó el inventario",
     AUDIT_PRICE_CHANGE: "Cambió un precio",
@@ -64,13 +67,16 @@ AUDIT_LABELS = {
     AUDIT_EXPENSE_DELETE: "Borró un gasto",
     AUDIT_BACKUP: "Creó un respaldo",
     AUDIT_RESTORE: "Restauró un respaldo",
+    AUDIT_REPORT_EXPORT: "Exportó un reporte PDF",
 }
 
 #: Acciones que merecen revisarse aunque no haya sospecha.
 AUDIT_SENSITIVE = frozenset(
     {
+        AUDIT_REPORT_EXPORT,
         AUDIT_STOCK_ADJUST,
         AUDIT_SALE_VOID,
+        AUDIT_REFUND,
         AUDIT_PRICE_CHANGE,
         AUDIT_USER_PIN,
         AUDIT_LOCKOUT,

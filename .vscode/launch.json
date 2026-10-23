@@ -8,7 +8,21 @@
       "module": "zyra.app",
       "console": "integratedTerminal",
       "cwd": "${workspaceFolder}",
-      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src"
+      },
+      "justMyCode": true
+    },
+    {
+      "name": "Zyra — DEMO: un año de transacciones",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/demo.py",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src"
+      },
       "justMyCode": true
     },
     {
@@ -16,10 +30,17 @@
       "type": "debugpy",
       "request": "launch",
       "module": "zyra.app",
-      "args": ["--debug", "--demo", "--data-dir", "${workspaceFolder}/.zyra-dev"],
+      "args": [
+        "--debug",
+        "--demo",
+        "--data-dir",
+        "${workspaceFolder}/.zyra-dev"
+      ],
       "console": "integratedTerminal",
       "cwd": "${workspaceFolder}",
-      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src"
+      },
       "justMyCode": false
     },
     {
@@ -27,10 +48,17 @@
       "type": "debugpy",
       "request": "launch",
       "module": "zyra.app",
-      "args": ["--debug", "--log-sql", "--data-dir", "${workspaceFolder}/.zyra-dev"],
+      "args": [
+        "--debug",
+        "--log-sql",
+        "--data-dir",
+        "${workspaceFolder}/.zyra-dev"
+      ],
       "console": "integratedTerminal",
       "cwd": "${workspaceFolder}",
-      "env": { "PYTHONPATH": "${workspaceFolder}/src" },
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src"
+      },
       "justMyCode": false
     },
     {
@@ -38,7 +66,9 @@
       "type": "debugpy",
       "request": "launch",
       "module": "pytest",
-      "args": ["-v"],
+      "args": [
+        "-v"
+      ],
       "console": "integratedTerminal",
       "cwd": "${workspaceFolder}",
       "env": {
@@ -52,10 +82,15 @@
       "type": "debugpy",
       "request": "launch",
       "module": "zyra.migration.cli",
-      "args": ["inspect", "migration db/PDVDATA.FDB"],
+      "args": [
+        "inspect",
+        "migration db/PDVDATA.FDB"
+      ],
       "console": "integratedTerminal",
       "cwd": "${workspaceFolder}",
-      "env": { "PYTHONPATH": "${workspaceFolder}/src" }
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src"
+      }
     }
   ]
 }

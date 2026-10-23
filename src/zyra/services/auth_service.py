@@ -123,7 +123,7 @@ def login(name: str, pin: str) -> Session:
             user_id=0,
         )
         raise AccountLocked(
-            f"Demasiados intentos fallidos. Espera {LOCKOUT_MINUTES} minutos "
+            f"Demasiados intentos fallidos. Espere {LOCKOUT_MINUTES} minutos "
             "antes de volver a intentar."
         )
 
@@ -144,7 +144,7 @@ def login(name: str, pin: str) -> Session:
             remaining = MAX_FAILED_ATTEMPTS - failures - 1
             if 0 < remaining <= 2:
                 raise AuthError(
-                    f"Usuario o PIN incorrectos. Te quedan {remaining} intentos."
+                    f"Usuario o PIN incorrectos. Quedan {remaining} intentos."
                 )
             raise AuthError("Usuario o PIN incorrectos.")
 
@@ -222,11 +222,11 @@ def require(permission: str) -> Session:
     """
     session = current()
     if session is None:
-        raise PermissionDenied("Necesitas iniciar sesión.")
+        raise PermissionDenied("Debe iniciar sesión.")
     if not session.can(permission):
         raise PermissionDenied(
-            f"Tu rol ({session.role_label}) no puede realizar esta acción. "
-            "Pídeselo al administrador."
+            f"Su rol ({session.role_label}) no puede realizar esta acción. "
+            "Solicítelo al administrador."
         )
     return session
 
@@ -273,21 +273,49 @@ def ensure_default_admin() -> bool:
     return True
 
 
-def create_user(name: str, pin: str, role: str = ROLE_CASHIER) -> int:
+def create_user(
+    name: str,
+    pin: str,
+    role: str = ROLE_CASHIER,
+    email: str = "",
+    password: str = "",
+) -> int:
+    """Da de alta a alguien que va a usar la caja.
+
+    `email` y `password` son opcionales y sólo tienen sentido para
+    administradores: son los que les permiten **recuperar su PIN** solos
+    (ver `setup_service.recover_pin`). Un cajero opera nada más con PIN.
+    """
     require("gestionar_usuarios")
-    _validate_pin(pin)
+    validate_pin(pin)
 
     name = upper(name)
+    email = (email or "").strip().lower()
     if not name:
         raise AuthError("El nombre es obligatorio.")
     if role not in PERMISSIONS:
         raise AuthError(f"Rol desconocido: {role}")
+    if password and not email:
+        raise AuthError("Para poner contraseña hace falta un correo.")
+    if email:
+        from zyra.data.models.users import is_valid_email
+
+        if not is_valid_email(email):
+            raise AuthError("Ese correo no parece válido. Revise que tenga @ y un dominio.")
+        if password:
+            from zyra.services import setup_service
+
+            setup_service.validate_password(password, email=email, name=name)
 
     with session_scope() as db:
         if db.query(User).filter(User.name == name).first():
             raise AuthError(f"Ya existe un usuario llamado {name}.")
-        user = User(name=name, role=role)
+        if email and db.query(User).filter(User.email == email).first():
+            raise AuthError(f"Ya hay un usuario con el correo {email}.")
+        user = User(name=name, role=role, email=email or None)
         user.set_pin(pin)
+        if password:
+            user.set_password(password)
         db.add(user)
         db.flush()
         new_id = user.id
@@ -306,10 +334,10 @@ def create_user(name: str, pin: str, role: str = ROLE_CASHIER) -> int:
 def change_pin(user_id: int, new_pin: str, current_pin: str | None = None) -> None:
     """Un administrador puede cambiar cualquier PIN. Los demás, sólo el propio
     y comprobando el actual."""
-    _validate_pin(new_pin)
+    validate_pin(new_pin)
     session = current()
     if session is None:
-        raise PermissionDenied("Necesitas iniciar sesión.")
+        raise PermissionDenied("Debe iniciar sesión.")
 
     is_self = session.user_id == user_id
     if not is_self and not session.is_admin:
@@ -353,7 +381,7 @@ def set_active(user_id: int, active: bool) -> None:
             )
             if remaining == 0:
                 raise AuthError(
-                    "No puedes desactivar al único administrador: "
+                    "No es posible desactivar al único administrador: "
                     "nadie podría volver a entrar."
                 )
         user.active = active
@@ -367,6 +395,8 @@ class UserRow(Serializable):
     role_label: str
     active: bool
     last_login: _dt.datetime | None
+    #: Sólo lo tienen los que pueden recuperar su PIN solos.
+    email: str = ""
 
 
 def list_users(include_inactive: bool = False) -> list[UserRow]:
@@ -375,16 +405,17 @@ def list_users(include_inactive: bool = False) -> list[UserRow]:
         if not include_inactive:
             query = query.filter(User.active.is_(True))
         return [
-            UserRow(u.id, u.name, u.role, u.role_label, bool(u.active), u.last_login)
+            UserRow(u.id, u.name, u.role, u.role_label, bool(u.active), u.last_login, u.email or "")
             for u in query.order_by(User.role, User.name).all()
         ]
 
 
-def _validate_pin(pin: str) -> None:
+def validate_pin(pin: str) -> None:
+    """Lanza AuthError/WeakPin si el PIN no sirve. Pública: la usa el alta inicial."""
     if not pin or not pin.isdigit() or len(pin) != PIN_LENGTH:
         raise AuthError(f"El PIN debe ser de {PIN_LENGTH} dígitos.")
     if pin in WEAK_PINS:
         raise WeakPin(
             f"El PIN {pin} es de los primeros que alguien probaría. "
-            "Elige otro que no sea una secuencia ni todos los dígitos iguales."
+            "Elija otro que no sea una secuencia ni todos los dígitos iguales."
         )

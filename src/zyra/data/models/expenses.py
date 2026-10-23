@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Column, DateTime, Float, Index, Integer, String
+from sqlalchemy import Column, DateTime, Index, Integer, String
 
 from zyra.data.base import Base, utcnow
+from zyra.data.types import Money
 
 EXPENSE_CATEGORIES = (
     "Renta",
@@ -25,6 +26,6 @@ class Expense(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     date = Column(DateTime, default=utcnow, index=True)
     description = Column(String, nullable=False)
-    amount = Column(Float, nullable=False)
+    amount = Column(Money, nullable=False)
     category = Column(String, default="Otro")
     external_id = Column(String, index=True, nullable=True)

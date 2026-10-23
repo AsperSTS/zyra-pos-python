@@ -11,12 +11,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
 from zyra import APP_VERSION
 from zyra.config.theme import INK, INK_700, LIME, SPACE, Breakpoint
 from zyra.services import auth_service
-from zyra.ui.widgets import IconButton, NavButton
+from zyra.ui.widgets import ElidedLabel, IconButton, NavButton
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,7 @@ NAV_ITEMS = (
     NavItem("venta", "Punto de Venta", "Ctrl+1", "vender", "Operación"),
     NavItem("caja", "Caja", "Ctrl+2", "abrir_caja", "Operación"),
     NavItem("dashboard", "Dashboard", "Ctrl+3", None, "Negocio"),
-    NavItem("insights", "Insights", "Ctrl+4", "ver_insights", "Negocio"),
+    NavItem("insights", "Análisis", "Ctrl+4", "ver_insights", "Negocio"),
     NavItem("inventario", "Inventario", "Ctrl+5", None, "Negocio"),
     NavItem("creditos", "Créditos", "Ctrl+6", "cobrar_fiado", "Negocio"),
     NavItem("reportes", "Reportes", "Ctrl+7", "ver_reportes", "Negocio"),
@@ -54,10 +55,12 @@ class Sidebar(QFrame):
         self.setObjectName("Sidebar")
         self._collapsed = False
         self._group_labels: list[QLabel] = []
+        self._compact = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[3], SPACE[5], SPACE[3], SPACE[4])
         layout.setSpacing(2)
+        self._column = layout
 
         layout.addWidget(self._build_brand(business_name))
         layout.addSpacing(SPACE[4])
@@ -68,10 +71,7 @@ class Sidebar(QFrame):
             if item.group != current_group:
                 current_group = item.group
                 heading = QLabel(item.group.upper())
-                heading.setStyleSheet(
-                    "color:#8A8F99; font-size:11px; font-weight:700;"
-                    " letter-spacing:1px; padding:12px 12px 4px 12px;"
-                )
+                heading.setStyleSheet(_group_style(compact=False))
                 self._group_labels.append(heading)
                 layout.addWidget(heading)
 
@@ -84,6 +84,27 @@ class Sidebar(QFrame):
         layout.addStretch()
         layout.addWidget(self._build_footer())
 
+    # ── Altura ───────────────────────────────────────────────────────────
+
+    def set_compact(self, compact: bool) -> None:
+        """Versión baja para ventanas de poco alto.
+
+        Botones de 36 px en vez de 44, encabezados más juntos, márgenes menores y
+        sin el número de versión. Sin esto la barra pedía ~648 px de alto y la
+        ventana no cabía en una laptop de 1366×768 con Windows al 125 %.
+        """
+        if compact == self._compact:
+            return
+        self._compact = compact
+        _repolish(self, "compact", compact)
+        for button in self.buttons:
+            _repolish(button, "compact", compact)
+        for heading in self._group_labels:
+            heading.setStyleSheet(_group_style(compact))
+        margins = (SPACE[3], SPACE[3], SPACE[3], SPACE[3]) if compact else (SPACE[3], SPACE[5], SPACE[3], SPACE[4])
+        self._column.setContentsMargins(*margins)
+        self.lbl_version.setVisible(not compact)
+
     # ── Construcción ─────────────────────────────────────────────────────
 
     def _build_brand(self, business_name: str) -> QFrame:
@@ -95,22 +116,40 @@ class Sidebar(QFrame):
         self.lbl_mark = QLabel("Z")
         self.lbl_mark.setAlignment(Qt.AlignCenter)
         self.lbl_mark.setFixedSize(36, 36)
-        self.lbl_mark.setStyleSheet(
-            f"background:{LIME}; color:{INK}; border-radius:12px;"
-            " font-size:19px; font-weight:900;"
-        )
         row.addWidget(self.lbl_mark)
 
         column = QVBoxLayout()
         column.setSpacing(0)
         self.lbl_brand = QLabel("Zyra")
-        self.lbl_brand.setStyleSheet("color:#FFFFFF; font-size:18px; font-weight:800;")
-        self.lbl_business = QLabel(business_name)
+        self.lbl_brand.setStyleSheet("color:#FFFFFF; font-size:18px; font-weight:600;")
+        self.lbl_business = ElidedLabel(business_name)
         self.lbl_business.setStyleSheet("color:#9DA1AB; font-size:12px;")
         column.addWidget(self.lbl_brand)
         column.addWidget(self.lbl_business)
         row.addLayout(column, 1)
+        self.refresh_brand()
         return frame
+
+    def refresh_brand(self) -> None:
+        """Muestra el logo del negocio si lo hay; si no, la marca de Zyra. También actualiza el nombre."""
+        from zyra.config.settings import get_settings
+        from zyra.services import branding_service
+
+        self.lbl_business.setText(get_settings().business_name)
+        image = branding_service.load_logo()
+        if image is None:
+            self.lbl_mark.setPixmap(QPixmap())
+            self.lbl_mark.setText("Z")
+            self.lbl_mark.setStyleSheet(
+                f"background:{LIME}; color:{INK}; border-radius:12px; font-size:19px; font-weight:600;"
+            )
+            self.lbl_mark.setToolTip("")
+            return
+        pixmap = QPixmap.fromImage(image).scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.lbl_mark.setText("")
+        self.lbl_mark.setPixmap(pixmap)
+        self.lbl_mark.setStyleSheet("background:transparent;")
+        self.lbl_mark.setToolTip(get_settings().business_name)
 
     def _build_footer(self) -> QFrame:
         frame = QFrame()
@@ -124,14 +163,14 @@ class Sidebar(QFrame):
         self.lbl_avatar.setFixedSize(34, 34)
         self.lbl_avatar.setStyleSheet(
             f"background:{LIME}; color:{INK}; border-radius:17px;"
-            " font-size:13px; font-weight:800;"
+            " font-size:13px; font-weight:600;"
         )
         row.addWidget(self.lbl_avatar)
 
         column = QVBoxLayout()
         column.setSpacing(0)
-        self.lbl_user = QLabel("")
-        self.lbl_user.setStyleSheet("color:#FFFFFF; font-size:13px; font-weight:700; background:transparent;")
+        self.lbl_user = ElidedLabel("")
+        self.lbl_user.setStyleSheet("color:#FFFFFF; font-size:13px; background:transparent;")
         self.lbl_role = QLabel("")
         self.lbl_role.setStyleSheet("color:#9DA1AB; font-size:12px; background:transparent;")
         column.addWidget(self.lbl_user)
@@ -223,6 +262,18 @@ class Sidebar(QFrame):
             if item.label == label:
                 return index
         return -1
+
+
+def _group_style(compact: bool) -> str:
+    padding = "6px 12px 0 12px" if compact else "12px 12px 4px 12px"
+    return f"color:#8A8F99; font-size:11px; font-weight:600; letter-spacing:1px; padding:{padding};"
+
+
+def _repolish(widget, prop: str, on: bool) -> None:
+    """Cambia una propiedad que la hoja de estilos usa como selector."""
+    widget.setProperty(prop, "true" if on else "false")
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
 
 
 def _initials(name: str) -> str:

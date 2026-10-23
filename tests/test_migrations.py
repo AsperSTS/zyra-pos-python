@@ -110,7 +110,8 @@ def test_no_pierde_datos(old_db):
     con.close()
 
     assert usuarios == [("ADMIN", "admin")]
-    assert fiados == [("DOÑA MARY", 150.0)]
+    # Una base v1 guardaba pesos en REAL; al subir a v2 el dinero pasa a centavos enteros: $150.00 = 15000.
+    assert fiados == [("DOÑA MARY", 15000)]
 
 
 def test_las_columnas_nuevas_toman_su_valor_por_omision(old_db):

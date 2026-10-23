@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QDialog, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QTabWidget, QVBoxLayout, QWidget
 
 from zyra.config.shortcuts import (
     ACTION_CASH_CUT,
@@ -28,6 +28,7 @@ from zyra.ui.widgets import (
 
 
 class CashView(BaseView):
+    cache_by_revision = True  # solo depende de los datos: si nada cambió desde la última vez, no se recalcula
     title = "Caja"
     subtitle = "Turno actual y cortes anteriores"
 
@@ -40,9 +41,9 @@ class CashView(BaseView):
 
         self.btn_open = PrimaryButton("Abrir caja", "candado_abierto")
         self.btn_open.clicked.connect(self.open_register)
-        self.btn_in = SecondaryButton(f"Ingreso ({key_for(ACTION_CASH_IN)})", "entrada")
+        self.btn_in = SecondaryButton(f"Entrada ({key_for(ACTION_CASH_IN)})", "entrada")
         self.btn_in.clicked.connect(lambda: self.register_movement(CASH_IN))
-        self.btn_out = SecondaryButton(f"Retiro ({key_for(ACTION_CASH_OUT)})", "salida")
+        self.btn_out = SecondaryButton(f"Salida ({key_for(ACTION_CASH_OUT)})", "salida")
         self.btn_out.clicked.connect(lambda: self.register_movement(CASH_OUT))
         self.btn_close = PrimaryButton(
             f"Hacer corte ({key_for(ACTION_CASH_CUT)})", "calculadora", variant="dark"
@@ -52,7 +53,7 @@ class CashView(BaseView):
         for button in (self.btn_open, self.btn_in, self.btn_out, self.btn_close):
             header.addWidget(button)
 
-        self.metrics = ResponsiveGrid(min_item_width=200)
+        self.metrics = ResponsiveGrid(min_item_width=150)
         layout.addWidget(self.metrics)
 
         self.movements = TableWithEmptyState(
@@ -68,7 +69,6 @@ class CashView(BaseView):
         movement_layout.setContentsMargins(SPACE[4], SPACE[4], SPACE[4], SPACE[4])
         movement_layout.addWidget(label("Movimientos del turno", role="section"))
         movement_layout.addWidget(self.movements)
-        layout.addWidget(movement_card, 1)
 
         self.history = TableWithEmptyState(
             ["ABIERTA", "CERRADA", "QUIÉN", "ESPERADO", "CONTADO", "DIFERENCIA"],
@@ -84,7 +84,13 @@ class CashView(BaseView):
         history_layout.addWidget(label("Cortes anteriores", role="section"))
         history_layout.addWidget(self.history)
         self.history_card = history_card
-        layout.addWidget(history_card, 1)
+
+        # En pestañas: las dos tablas juntas no caben en un monitor de 768 px
+        # de alto y el corte del día quedaba fuera de la pantalla.
+        self.tabs = QTabWidget()
+        self.tabs.addTab(_page(movement_card), "Turno actual")
+        self.tabs.addTab(_page(history_card), "Cortes anteriores")
+        layout.addWidget(self.tabs, 1)
 
     # ── Datos ────────────────────────────────────────────────────────────
 
@@ -94,6 +100,12 @@ class CashView(BaseView):
         self._render_movements(session)
         self._render_history()
         self._update_buttons(session)
+        self._update_tabs()
+
+    def _update_tabs(self) -> None:
+        """La pestaña de cortes sólo para quien puede verlos."""
+        puede = auth_service.can("ver_cortes")
+        self.tabs.setTabVisible(1, puede)
 
     def _update_buttons(self, session) -> None:
         abierta = session is not None
@@ -101,7 +113,7 @@ class CashView(BaseView):
         self.btn_close.setVisible(abierta)
         self.btn_in.setVisible(abierta and auth_service.can("movimiento_caja"))
         self.btn_out.setVisible(abierta and auth_service.can("movimiento_caja"))
-        self.history_card.setVisible(auth_service.can("ver_cortes"))
+
 
     def _render_metrics(self, session) -> None:
         if session is None:
@@ -112,7 +124,7 @@ class CashView(BaseView):
                         "Cerrada",
                         "candado",
                         accent=DANGER,
-                        subtitle="Ábrela con el fondo del día para poder vender",
+                        subtitle="Ábrala con el fondo inicial para poder vender",
                         tone="danger",
                     )
                 ]
@@ -177,13 +189,15 @@ class CashView(BaseView):
             )
             self.history.setItem(row, 2, cell(corte.closed_by_name or "—"))
             self.history.setItem(row, 3, money_cell(corte.expected_amount or 0.0))
-            self.history.setItem(row, 4, money_cell(corte.counted_amount or 0.0))
+            self.history.setItem(
+                row, 4, cell("Sin conteo", align=ALIGN_RIGHT) if corte.uncounted else money_cell(corte.counted_amount or 0.0)
+            )
             self.history.setItem(
                 row,
                 5,
                 cell(
-                    f"{diferencia:+,.2f}".replace(",", " "),
-                    color=color,
+                    "—" if corte.uncounted else f"{diferencia:+,.2f}".replace(",", " "),
+                    color=None if corte.uncounted else color,
                     bold=True,
                     align=ALIGN_RIGHT,
                 ),
@@ -220,7 +234,9 @@ class CashView(BaseView):
 
         diferencia = corte.difference
         detalle = (
-            "La caja cuadró exacto."
+            "Turno cerrado sin contar el cajón."
+            if corte.uncounted
+            else "La caja cuadró exacto."
             if abs(diferencia) < 0.01
             else (
                 f"Faltaron {fmt_money(abs(diferencia))}."
@@ -233,10 +249,19 @@ class CashView(BaseView):
             "Corte realizado",
             f"{detalle}\n\n"
             f"Esperado: {fmt_money(corte.expected_amount or 0)}\n"
-            f"Contado:  {fmt_money(corte.counted_amount or 0)}\n"
+            f"Contado:  {'sin conteo' if corte.uncounted else fmt_money(corte.counted_amount or 0)}\n"
             f"Tickets:  {corte.ticket_count}",
         )
 
     def _notify(self) -> None:
         if self.on_change is not None:
             self.on_change()
+
+
+def _page(card) -> QWidget:
+    """Una tarjeta como pestaña, con un respiro arriba."""
+    page = QWidget()
+    wrapper = QVBoxLayout(page)
+    wrapper.setContentsMargins(0, SPACE[3], 0, 0)
+    wrapper.addWidget(card)
+    return page

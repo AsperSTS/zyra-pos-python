@@ -71,6 +71,11 @@ WARNING = "#B45309"
 WARNING_BG = "#FDF1E2"
 DANGER = "#C2410C"
 DANGER_BG = "#FDECE4"
+# Semáforo de atención: texto con contraste sobre el fondo del nivel.
+STATUS_RED = "#B91C1C"
+STATUS_RED_BG = "#FEE2E2"
+STATUS_YELLOW = "#854D0E"
+STATUS_YELLOW_BG = "#FEF9C3"
 INFO = "#1D4ED8"
 INFO_BG = "#E8EFFD"
 PURPLE = "#6D28D9"
@@ -163,11 +168,12 @@ TEXT_SMALL = 13
 TEXT_CAPTION = 12
 TEXT_MICRO = 11  # etiquetas en mayúsculas
 
+# Pesos de letra. Política: 400 para texto corrido, ayudas, errores y valores de
+# fila; 600 sólo para títulos, cifras clave, encabezados, botones y navegación.
+# Nada de 700 ni 800: se leía pesado y ya no distinguía lo importante. Lo vigila
+# tests/test_ui_pesos.py.
 WEIGHT_REGULAR = 400
-WEIGHT_MEDIUM = 500
 WEIGHT_SEMIBOLD = 600
-WEIGHT_BOLD = 700
-WEIGHT_BLACK = 800
 
 
 # ─── Íconos ──────────────────────────────────────────────────────────────
@@ -211,6 +217,11 @@ BREAKPOINTS = (
     Breakpoint("amplio", 1400, 232, False, SPACE[6], 4),
     Breakpoint("extra", 1800, 248, False, SPACE[8], 4),
 )
+
+
+#: Alto de ventana por debajo del cual la barra lateral se compacta. Con el
+#: alto normal pide ~648 px; compactada, ~520 (cabe en 1366×768 maximizada).
+SIDEBAR_COMPACT_BELOW = 660
 
 
 def breakpoint_for(width: int) -> Breakpoint:

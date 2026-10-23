@@ -54,10 +54,14 @@ class DatabaseManager:
         return self.Session()
 
     @contextmanager
-    def session(self) -> Iterator[Session]:
+    def session(self, *, write: bool = False) -> Iterator[Session]:
         """Commit al salir bien, rollback al fallar, close siempre."""
         session = self.Session()
         try:
+            if write and self.is_sqlite:
+                # Reservar el escritor antes de leer saldos; dos operaciones
+                # no deben validar simultáneamente el mismo estado antiguo.
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             yield session
             session.commit()
         except Exception:
@@ -174,10 +178,9 @@ SQLITE_PRAGMAS = (
     # Sin esto SQLite ignora las llaves foráneas por completo — se podría
     # borrar un producto y dejar renglones de venta apuntando a la nada.
     "PRAGMA foreign_keys=ON",
-    # NORMAL + WAL es seguro ante caída de la app; ante corte de luz puede
-    # perder la última transacción. FULL costaría un fsync por venta. Para una
-    # tiendita, el respaldo automático cubre mejor ese riesgo.
-    "PRAGMA synchronous=NORMAL",
+    # Confirmar dinero exige sincronizar el WAL antes de responder éxito.
+    # El respaldo no sustituye la durabilidad de la transacción reciente.
+    "PRAGMA synchronous=FULL",
     # 64 MB de caché de páginas (el negativo indica KB). El default son 2 MB,
     # que no alcanza para un catálogo con un año de ventas.
     "PRAGMA cache_size=-64000",
@@ -220,8 +223,8 @@ def get_session() -> Session:
 
 
 @contextmanager
-def session_scope() -> Iterator[Session]:
-    with get_db().session() as session:
+def session_scope(*, write: bool = False) -> Iterator[Session]:
+    with get_db().session(write=write) as session:
         yield session
 
 
@@ -231,4 +234,7 @@ def reset_db(url: str | None = None) -> DatabaseManager:
     if _db is not None:
         _db.dispose()
     _db = DatabaseManager(url=url)
+    from zyra.data import revision
+
+    revision.bump()  # otra base: lo que las pantallas tengan dibujado ya no vale
     return _db

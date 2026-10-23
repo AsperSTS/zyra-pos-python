@@ -20,7 +20,6 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
-    Float,
     ForeignKey,
     Index,
     Integer,
@@ -28,7 +27,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from zyra.core.money import diff_pesos, to_cents
 from zyra.data.base import Base, utcnow
+from zyra.data.types import Money
 
 #: Cómo se pactó el pago.
 TERM_FLEXIBLE = "flexible"  # el fiado de toda la vida
@@ -91,8 +92,8 @@ class Loan(Base):
     #: nunca llegó a ser cliente del catálogo.
     customer_name = Column(String, nullable=False)
     phone = Column(String, default="")
-    amount = Column(Float, nullable=False)
-    amount_paid = Column(Float, default=0.0)
+    amount = Column(Money, nullable=False)
+    amount_paid = Column(Money, default=0.0)
     date_issued = Column(DateTime, default=utcnow, index=True)
     date_paid = Column(DateTime, nullable=True)
     is_paid = Column(Boolean, default=False, index=True)
@@ -104,7 +105,7 @@ class Loan(Base):
     term_type = Column(String, default=TERM_FLEXIBLE, nullable=False, index=True)
     #: Enganche. Ya viene descontado de `amount`: `amount` es lo que queda a
     #: crédito, no el precio del artículo.
-    down_payment = Column(Float, default=0.0)
+    down_payment = Column(Money, default=0.0)
     installment_count = Column(Integer, default=0)
     frequency = Column(String, default=FREQ_BIWEEKLY)
     #: Vencimiento del pago más próximo sin liquidar. Denormalizado para poder
@@ -126,7 +127,7 @@ class Loan(Base):
 
     @property
     def pending(self) -> float:
-        return self.amount - self.amount_paid
+        return diff_pesos(self.amount or 0.0, self.amount_paid or 0.0)
 
     @property
     def is_fixed_term(self) -> bool:
@@ -170,8 +171,8 @@ class LoanInstallment(Base):
     #: 1, 2, 3... como los ve el cliente ("voy en el pago 3 de 8").
     number = Column(Integer, nullable=False)
     due_date = Column(DateTime, nullable=False, index=True)
-    amount = Column(Float, nullable=False)
-    paid_amount = Column(Float, default=0.0)
+    amount = Column(Money, nullable=False)
+    paid_amount = Column(Money, default=0.0)
     status = Column(String, default=INSTALLMENT_PENDING, index=True)
     paid_at = Column(DateTime, nullable=True)
 
@@ -179,7 +180,7 @@ class LoanInstallment(Base):
 
     @property
     def pending(self) -> float:
-        return max(0.0, self.amount - (self.paid_amount or 0.0))
+        return max(0.0, diff_pesos(self.amount or 0.0, self.paid_amount or 0.0))
 
     @property
     def is_paid(self) -> bool:
@@ -192,10 +193,9 @@ class LoanInstallment(Base):
         return max(0, (_dt.datetime.now().date() - self.due_date.date()).days)
 
     def refresh_status(self) -> None:
-        paid = self.paid_amount or 0.0
-        # Tolerancia de un centavo: dividir 100 entre 3 deja residuos que
-        # dejarían pagos "casi liquidados" para siempre.
-        if paid >= self.amount - 0.01:
+        # En centavos enteros no hay residuos que tolerar: el último pago del calendario ya absorbe el redondeo.
+        paid = to_cents(self.paid_amount or 0.0)
+        if paid >= to_cents(self.amount or 0.0):
             self.status = INSTALLMENT_PAID
             self.paid_at = self.paid_at or _dt.datetime.now()
         elif paid > 0:
@@ -215,7 +215,7 @@ class LoanPayment(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     loan_id = Column(Integer, ForeignKey("loans.id"), index=True)
-    amount = Column(Float, nullable=False)
+    amount = Column(Money, nullable=False)
     date = Column(DateTime, default=utcnow, index=True)
     notes = Column(String, default="")
     #: Quién recibió el dinero. Un abono es efectivo que entra a la caja.

@@ -6,7 +6,15 @@ tenía forma de darle acceso a un empleado nuevo sin un programador.
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QButtonGroup, QDialog, QFormLayout, QHBoxLayout, QVBoxLayout
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
 from zyra.config.theme import DANGER, SPACE
 from zyra.data.models.users import ROLE_ADMIN, ROLE_CASHIER
@@ -15,6 +23,7 @@ from zyra.services.auth_service import AuthError
 from zyra.ui.helpers import label
 from zyra.ui.widgets import (
     ChipButton,
+    FormInput,
     PinInput,
     PrimaryButton,
     SecondaryButton,
@@ -47,8 +56,22 @@ class UserDialog(QDialog):
         self.inp_pin_confirm = PinInput()
         form.addRow("Nombre:", self.inp_name)
         form.addRow("PIN (4 dígitos):", self.inp_pin)
-        form.addRow("Repite el PIN:", self.inp_pin_confirm)
+        form.addRow("Confirmar PIN:", self.inp_pin_confirm)
         layout.addLayout(form)
+
+        # Correo y contraseña sólo para administradores: es lo que les deja
+        # recuperar su PIN sin molestar al dueño. Un cajero opera con PIN.
+        self.admin_extra = QWidget()
+        extra = QFormLayout(self.admin_extra)
+        extra.setContentsMargins(0, 0, 0, 0)
+        extra.setSpacing(SPACE[3])
+        self.inp_email = FormInput("correo@ejemplo.com (opcional)")
+        self.inp_password = FormInput("Al menos 8, con letras y números")
+        self.inp_password.setEchoMode(QLineEdit.Password)
+        extra.addRow("Correo:", self.inp_email)
+        extra.addRow("Contraseña:", self.inp_password)
+        self.admin_extra.setVisible(False)
+        layout.addWidget(self.admin_extra)
 
         layout.addWidget(label("¿QUÉ PUEDE HACER?", role="overline"))
         roles = QHBoxLayout()
@@ -68,7 +91,7 @@ class UserDialog(QDialog):
         layout.addWidget(self.lbl_role)
 
         self.lbl_error = label("", role="caption")
-        self.lbl_error.setStyleSheet(f"color:{DANGER}; font-weight:600;")
+        self.lbl_error.setStyleSheet(f"color:{DANGER};")
         self.lbl_error.setWordWrap(True)
         self.lbl_error.setVisible(False)
         layout.addWidget(self.lbl_error)
@@ -88,15 +111,17 @@ class UserDialog(QDialog):
         self.inp_name.setFocus()
 
     def _update_role_hint(self) -> None:
+        self.admin_extra.setVisible(self.chip_admin.isChecked())
         if self.chip_cashier.isChecked():
             self.lbl_role.setText(
-                "Cobra, abre y cierra su caja, y anota fiados. No puede meter mercancía, "
+                "Puede cobrar, abrir y cerrar su caja y anotar fiados. No puede ingresar mercancía, "
                 "cambiar precios, ver utilidades ni borrar gastos."
             )
         else:
             self.lbl_role.setText(
                 "Puede todo: inventario, precios, reportes, gastos, cortes y usuarios. "
-                "Dáselo sólo a gente de confianza."
+                "Dáselo sólo a gente de confianza. Con correo y contraseña podrá "
+                "recuperar su PIN solo si lo olvida."
             )
 
     def _save(self) -> None:
@@ -108,7 +133,13 @@ class UserDialog(QDialog):
             return
         role = ROLE_ADMIN if self.chip_admin.isChecked() else ROLE_CASHIER
         try:
-            self.created_id = auth_service.create_user(self.inp_name.text(), pin, role)
+            self.created_id = auth_service.create_user(
+                self.inp_name.text(),
+                pin,
+                role,
+                email=self.inp_email.text() if self.chip_admin.isChecked() else "",
+                password=self.inp_password.text() if self.chip_admin.isChecked() else "",
+            )
         except AuthError as exc:
             self._show_error(str(exc))
             return
@@ -134,7 +165,9 @@ class ChangePinDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
         layout.setSpacing(SPACE[4])
-        layout.addWidget(label(f"PIN de {user_name.title()}", role="title"))
+        heading = label(f"PIN de {user_name.title()}", role="title")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
 
         form = QFormLayout()
         form.setSpacing(SPACE[3])
@@ -151,7 +184,7 @@ class ChangePinDialog(QDialog):
         layout.addWidget(hint)
 
         self.lbl_error = label("", role="caption")
-        self.lbl_error.setStyleSheet(f"color:{DANGER}; font-weight:600;")
+        self.lbl_error.setStyleSheet(f"color:{DANGER};")
         self.lbl_error.setWordWrap(True)
         self.lbl_error.setVisible(False)
         layout.addWidget(self.lbl_error)

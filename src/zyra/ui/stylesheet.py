@@ -123,7 +123,7 @@ def _badge_rules() -> str:
     base = ",\n".join(f"{scope}QLabel[badge]" for scope in _BADGE_SCOPES)
     rules = [
         f"{base} {{\n    border-radius: 11px;\n    padding: 2px 10px;\n"
-        f"    font-size: {TEXT_CAPTION}px;\n    font-weight: 700;\n}}"
+        f"    font-size: {TEXT_CAPTION}px;\n    font-weight: 600;\n}}"
     ]
     for tone, (background, color) in tones.items():
         selectors = ", ".join(f'{scope}QLabel[badge="{tone}"]' for scope in _BADGE_SCOPES)
@@ -189,21 +189,21 @@ QFrame#ZyraSoft QLabel {{
 }}
 
 /* ═══ Texto ══════════════════════════════════════════════════════════ */
-QLabel[role="display"] {{ font-size: {TEXT_DISPLAY}px; font-weight: 800; color: {INK}; }}
-QLabel[role="title"] {{ font-size: {TEXT_H1}px; font-weight: 800; color: {INK}; }}
+QLabel[role="display"] {{ font-size: {TEXT_DISPLAY}px; font-weight: 600; color: {INK}; }}
+QLabel[role="title"] {{ font-size: {TEXT_H1}px; font-weight: 600; color: {INK}; }}
 QLabel[role="subtitle"] {{ font-size: {TEXT_BODY}px; color: {COLOR_TEXT_MUTED}; }}
-QLabel[role="section"] {{ font-size: {TEXT_H3}px; font-weight: 700; color: {INK}; }}
-QLabel[role="h2"] {{ font-size: {TEXT_H2}px; font-weight: 700; color: {INK}; }}
+QLabel[role="section"] {{ font-size: {TEXT_H3}px; font-weight: 600; color: {INK}; }}
+QLabel[role="h2"] {{ font-size: {TEXT_H2}px; font-weight: 600; color: {INK}; }}
 QLabel[role="body"] {{ font-size: {TEXT_BODY}px; color: {COLOR_TEXT}; }}
 QLabel[role="caption"] {{ font-size: {TEXT_CAPTION}px; color: {COLOR_TEXT_MUTED}; }}
 QLabel[role="overline"] {{
     font-size: {TEXT_MICRO}px;
-    font-weight: 700;
+    font-weight: 600;
     color: {COLOR_TEXT_MUTED};
     letter-spacing: 0.8px;
 }}
-QLabel[role="metric"] {{ font-size: 26px; font-weight: 800; color: {INK}; }}
-QLabel[role="total"] {{ font-size: {TEXT_DISPLAY}px; font-weight: 800; color: {INK}; }}
+QLabel[role="metric"] {{ font-size: 26px; font-weight: 600; color: {INK}; }}
+QLabel[role="total"] {{ font-size: {TEXT_DISPLAY}px; font-weight: 600; color: {INK}; }}
 QLabel[tone="success"] {{ color: {SUCCESS}; }}
 QLabel[tone="warning"] {{ color: {WARNING}; }}
 QLabel[tone="danger"]  {{ color: {DANGER}; }}
@@ -267,7 +267,7 @@ QPushButton:disabled {{
     border-color: transparent;
 }}
 
-QPushButton[size="lg"] {{ min-height: 56px; font-size: {TEXT_H3}px; font-weight: 700; padding: 0 28px; }}
+QPushButton[size="lg"] {{ min-height: 56px; font-size: {TEXT_H3}px; font-weight: 600; padding: 0 28px; }}
 QPushButton[size="sm"] {{ min-height: 32px; padding: 0 12px; font-size: {TEXT_SMALL}px; }}
 /* El tamaño de IconButton lo fija el widget: con min-height aquí, dentro de
    una celda de 48 px el botón crecía y salía recortado. */
@@ -290,19 +290,35 @@ QPushButton[chip="true"]:checked {{
 }}
 QPushButton[chip="true"]:focus {{ border: 2px solid {INK}; }}
 
+/* Opción grande del asistente de bienvenida: una tarjeta que se pica. */
+QPushButton#ChoiceCard {{
+    background: {COLOR_SURFACE};
+    border: 1px solid {COLOR_BORDER};
+    border-radius: {RADIUS_LG}px;
+    padding: 0;
+    text-align: left;
+}}
+QPushButton#ChoiceCard:hover {{ border-color: {INK}; background: {NEUTRAL_50}; }}
+QPushButton#ChoiceCard:focus {{ border: 2px solid {INK}; }}
+QPushButton#ChoiceCard QLabel {{ background: transparent; }}
+
+/* Barra de pasos del asistente. */
+QFrame#StepDone {{ background: {INK}; border-radius: 3px; }}
+QFrame#StepTodo {{ background: {NEUTRAL_200}; border-radius: 3px; }}
+
 /* ═══ Control segmentado (Hoy / Semana / Mes / Año) ══════════════════ */
 QFrame#Segmented {{
     background: {NEUTRAL_100};
     border: 1px solid {NEUTRAL_200};
-    border-radius: {RADIUS_FULL}px;
+    border-radius: {RADIUS_MD}px;
 }}
 QFrame#Segmented QPushButton {{
     background: transparent;
     color: {NEUTRAL_600};
-    border: none;
-    min-height: 34px;
-    padding: 0 16px;
-    border-radius: {RADIUS_FULL}px;
+    border: 2px solid transparent;
+    min-height: 36px;
+    padding: 2px 14px;
+    border-radius: {RADIUS_MD}px;
     font-weight: 600;
 }}
 QFrame#Segmented QPushButton:hover {{ color: {INK}; }}
@@ -335,7 +351,6 @@ QLineEdit[state="error"] {{ border: 2px solid {DANGER}; padding: 0 11px; }}
 
 QLineEdit[role="scan"] {{
     font-size: {TEXT_H3}px;
-    font-weight: 600;
     min-height: 52px;
     border-radius: {RADIUS_FULL}px;
     padding: 0 20px;
@@ -344,12 +359,10 @@ QLineEdit[role="scan"] {{
 QLineEdit[role="scan"]:focus {{ border: 2px solid {INK}; padding: 0 19px; }}
 QLineEdit[role="money"] {{
     font-size: 20px;
-    font-weight: 700;
     min-height: 52px;
 }}
 QLineEdit[role="pin"] {{
     font-size: 28px;
-    font-weight: 700;
     min-height: 56px;
     letter-spacing: 12px;
 }}
@@ -385,7 +398,7 @@ QSpinBox::up-button, QSpinBox::down-button,
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 
 QCalendarWidget QWidget#qt_calendar_navigationbar {{ background: {INK}; }}
-QCalendarWidget QToolButton {{ color: #ffffff; background: transparent; font-weight: 600; }}
+QCalendarWidget QToolButton {{ color: #ffffff; background: transparent; }}
 QCalendarWidget QAbstractItemView:enabled {{
     selection-background-color: {LIME};
     selection-color: {INK};
@@ -414,7 +427,7 @@ QHeaderView::section {{
     background: {COLOR_SURFACE};
     color: {COLOR_TEXT_MUTED};
     font-size: {TEXT_MICRO}px;
-    font-weight: 700;
+    font-weight: 600;
     letter-spacing: 0.6px;
     border: none;
     border-bottom: 1px solid {COLOR_BORDER};
@@ -460,10 +473,19 @@ QPushButton#NavButton {{
     color: #B9BCC4;
     font-weight: 600;
 }}
+QPushButton#NavButton[compact="true"] {{ min-height: 36px; }}
 QPushButton#NavButton:hover {{ background: {INK_700}; color: #ffffff; }}
-QPushButton#NavButton:checked {{ background: {LIME}; color: {INK}; font-weight: 700; }}
+QPushButton#NavButton:checked {{ background: {LIME}; color: {INK}; font-weight: 600; }}
 QPushButton#NavButton:focus {{ border: 2px solid {LIME}; }}
 QPushButton#NavButton:checked:focus {{ border: 2px solid #ffffff; }}
+
+/* Campo numérico dentro de una celda de tabla: el alto táctil de 40 px no
+   cabe en un renglón de 48 con su padding, y salía recortado. */
+QAbstractSpinBox[compact="true"] {{
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0 6px;
+}}
 
 /* ═══ Insignias ══════════════════════════════════════════════════════ */
 {_badge_rules()}

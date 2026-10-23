@@ -88,3 +88,18 @@ def test_ningun_tamano_de_texto_es_diminuto():
 
 def test_el_objetivo_tactil_cumple_el_minimo():
     assert theme.TOUCH_TARGET >= 44
+
+
+def test_niveles_del_semaforo_tienen_contraste_legible():
+    from zyra.config.theme import (
+        STATUS_RED,
+        STATUS_RED_BG,
+        STATUS_YELLOW,
+        STATUS_YELLOW_BG,
+        SUCCESS,
+        SUCCESS_BG,
+        contrast_ratio,
+    )
+    for ink, background in ((STATUS_RED, STATUS_RED_BG), (STATUS_YELLOW, STATUS_YELLOW_BG),
+                            (SUCCESS, SUCCESS_BG)):
+        assert contrast_ratio(ink, background) >= 4.5

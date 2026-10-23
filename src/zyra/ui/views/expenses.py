@@ -16,7 +16,8 @@ from __future__ import annotations
 import datetime as _dt
 
 from loguru import logger
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
 from zyra.config.theme import INK, SPACE
 from zyra.core.formatting import MONTHS_ES, fmt_date_short, fmt_money
@@ -42,6 +43,7 @@ from zyra.ui.widgets import (
 
 
 class ExpensesView(BaseView):
+    cache_by_revision = True  # solo depende de los datos: si nada cambió desde la última vez, no se recalcula
     title = "Gastos"
     subtitle = "En qué se va el dinero del negocio"
 
@@ -75,28 +77,39 @@ class ExpensesView(BaseView):
             ["FECHA", "DESCRIPCIÓN", "CATEGORÍA", "MONTO", ""],
             empty_icon="gastos",
             empty_title="Sin gastos este mes",
-            empty_hint="Registra la renta, la luz o lo que pagues para ver en qué se va el dinero.",
+            empty_hint="Registre la renta, la luz y demás pagos para ver en qué se destina el dinero.",
             stretch_column=1,
             numeric_columns=(3,),
         )
         # La insignia de categoría no cuenta para "ajustar al contenido": sin
         # ancho fijo salía cortada ("ervicios").
-        self.table.table.fix_column_width(2, 150)
-        self.table.table.fix_column_width(4, 72)
+        for column, width in ((0, 84), (3, 110), (4, 56)):
+            self.table.table.fix_column_width(column, width)
+        self.table.table.fix_column_width(2, 130)  # se ajusta en _render_table
         self.table.table.set_touch_mode(True)
         table_card = Card()
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(SPACE[2], SPACE[2], SPACE[2], SPACE[2])
         table_layout.addWidget(self.table)
+        # La tabla lleva la descripción y la categoría: con 3 a 1 la descripción tiene su ancho.
         body.addWidget(table_card, 3)
 
         self.breakdown = SectionCard("Por categoría", "Del total del mes", "etiqueta")
-        self.breakdown_layout = QVBoxLayout()
+        # Las filas de categoría van en su propia lista con desplazamiento: en una
+        # ventana baja se recorren, no se aprietan (la cifra y la barra se encimaban).
+        host = QWidget()
+        self.breakdown_layout = QVBoxLayout(host)
+        self.breakdown_layout.setContentsMargins(0, 0, 0, 0)
         self.breakdown_layout.setSpacing(SPACE[3])
-        self.breakdown.content_layout().addLayout(self.breakdown_layout)
-        self.breakdown.content_layout().addStretch()
-        self.breakdown.setMinimumWidth(300)
-        body.addWidget(self.breakdown, 2)
+        self.breakdown_scroll = QScrollArea()
+        self.breakdown_scroll.setFrameShape(QFrame.NoFrame)
+        self.breakdown_scroll.setWidgetResizable(True)
+        self.breakdown_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.breakdown_scroll.setMinimumHeight(120)
+        self.breakdown_scroll.setWidget(host)
+        self.breakdown.content_layout().addWidget(self.breakdown_scroll, 1)
+        self.breakdown.setMinimumWidth(220)
+        body.addWidget(self.breakdown, 1)
 
         layout.addLayout(body, 1)
 
@@ -176,14 +189,22 @@ class ExpensesView(BaseView):
     def _render_table(self) -> None:
         tabla = self.table.table
         self.table.set_row_count(len(self._rows))
+        ancho_categoria = 0
         for row, gasto in enumerate(self._rows):
             tabla.setItem(row, 0, table_cell(fmt_date_short(gasto.date), tooltip=f"{gasto.date:%d/%m/%Y %H:%M}"))
             tabla.setItem(row, 1, table_cell(gasto.description, bold=True))
-            tabla.setCellWidget(row, 2, centered(Badge(gasto.category, "neutral"), align_left=True))
+            insignia = Badge(gasto.category, "neutral")
+            insignia.ensurePolished()
+            ancho_categoria = max(ancho_categoria, insignia.sizeHint().width())
+            tabla.setCellWidget(row, 2, centered(insignia, align_left=True))
             tabla.setItem(row, 3, money_cell(gasto.amount, color=INK, bold=True))
             borrar = IconButton("borrar", f"Borrar gasto: {gasto.description}", variant="danger-soft", size=32)
             borrar.clicked.connect(lambda _c=False, g=gasto: self._delete(g))
             tabla.setCellWidget(row, 4, centered(borrar))
+        # La categoría se ajusta a la más larga que se ve, con la letra de cada sistema.
+        # Un ancho fijo siempre quedaba corto para alguna categoría ("Mantenimiento").
+        # Relleno de la celda (24) y del envoltorio centrado (12): el margen de 32 se quedaba corto.
+        tabla.fix_column_width(2, max(130, ancho_categoria + 48))
 
     def _render_breakdown(self, resumen) -> None:
         clear_layout(self.breakdown_layout)
@@ -232,4 +253,3 @@ class ExpensesView(BaseView):
             warn(self, "No se pudo borrar", str(exc))
             return
         self.refresh()
-

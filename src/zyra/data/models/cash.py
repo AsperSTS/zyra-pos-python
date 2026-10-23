@@ -21,7 +21,6 @@ from __future__ import annotations
 from sqlalchemy import (
     Column,
     DateTime,
-    Float,
     ForeignKey,
     Index,
     Integer,
@@ -30,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from zyra.data.base import Base, utcnow
+from zyra.data.types import Money
 
 STATUS_OPEN = "abierta"
 STATUS_CLOSED = "cerrada"
@@ -59,18 +59,19 @@ class CashSession(Base):
     opened_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     opened_by_name = Column(String, default="")
     #: Fondo con el que arranca la caja (el cambio del día).
-    opening_amount = Column(Float, default=0.0)
+    opening_amount = Column(Money, default=0.0)
 
     closed_at = Column(DateTime, nullable=True)
     closed_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     closed_by_name = Column(String, default="")
     #: Lo que se contó físicamente al cerrar.
-    counted_amount = Column(Float, nullable=True)
+    counted_amount = Column(Money, nullable=True)
     #: Lo que debía haber según el sistema. Se congela al cerrar: si después
     #: se corrige una venta, el corte de aquel día no debe cambiar.
-    expected_amount = Column(Float, nullable=True)
+    expected_amount = Column(Money, nullable=True)
 
     notes = Column(String, default="")
+    external_id = Column(String, index=True, nullable=True)  # id en el sistema de origen (migración)
 
     movements = relationship(
         "CashMovement", back_populates="session", cascade="all, delete-orphan"
@@ -105,11 +106,12 @@ class CashMovement(Base):
 
     move_type = Column(String, default=CASH_OUT, nullable=False)
     #: Siempre positivo; el signo lo da `move_type`.
-    amount = Column(Float, nullable=False)
+    amount = Column(Money, nullable=False)
     reason = Column(String, default="")
 
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     user_name = Column(String, default="")
+    external_id = Column(String, index=True, nullable=True)  # id en el sistema de origen (migración)
 
     session = relationship("CashSession", back_populates="movements")
 

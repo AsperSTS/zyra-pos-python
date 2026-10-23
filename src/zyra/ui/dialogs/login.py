@@ -9,11 +9,12 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QVBoxLayout
 
+from zyra.config.paths import demo_mode
 from zyra.config.theme import BRAND_700, DANGER, SPACE
 from zyra.services import auth_service
 from zyra.services.auth_service import AuthError, Session
 from zyra.ui.helpers import label
-from zyra.ui.widgets import Card, PrimaryButton, StyledCombo
+from zyra.ui.widgets import Card, GhostButton, PrimaryButton, StyledCombo
 
 
 class LoginDialog(QDialog):
@@ -31,7 +32,7 @@ class LoginDialog(QDialog):
         brand = label("ZYRA")
         brand.setAlignment(Qt.AlignCenter)
         brand.setStyleSheet(
-            f"font-size:32px; font-weight:900; letter-spacing:6px; color:{BRAND_700};"
+            f"font-size:32px; font-weight:600; letter-spacing:6px; color:{BRAND_700};"
         )
         layout.addWidget(brand)
 
@@ -70,7 +71,7 @@ class LoginDialog(QDialog):
         layout.addWidget(card)
 
         actions = QHBoxLayout()
-        self.btn_enter = PrimaryButton("Entrar", "→")
+        self.btn_enter = PrimaryButton("Entrar", "flecha_derecha")
         self.btn_enter.setDefault(True)
         self.btn_enter.clicked.connect(self._attempt)
         actions.addWidget(self.btn_enter)
@@ -78,26 +79,54 @@ class LoginDialog(QDialog):
 
         self.hint = label("", role="caption")
         self.hint.setAlignment(Qt.AlignCenter)
+        self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         self._show_default_hint()
+
+        from zyra.services import setup_service
+
+        if setup_service.can_recover_pin():
+            forgot = GhostButton("¿Olvidó su PIN?")
+            forgot.clicked.connect(self._recover)
+            layout.addWidget(forgot, 0, Qt.AlignCenter)
 
         self.inp_pin.setFocus()
 
     def _load_users(self) -> None:
-        users = auth_service.list_users()
-        if not users:
-            auth_service.ensure_default_admin()
-            users = auth_service.list_users()
-        for user in users:
+        # Sin crear un ADMIN si no hay usuarios: de eso se encarga el asistente
+        # de primer arranque, que pide PIN propio.
+        for user in auth_service.list_users():
             self.cmb_user.addItem(f"{user.name}  ·  {user.role_label}", user.name)
 
     def _show_default_hint(self) -> None:
+        if demo_mode() == "year":
+            self.hint.setText("DEMO · datos ficticios. Dueña: ROSA, PIN 5829. "
+                              "Cajera: JUANA, PIN 5678. Sus cambios sólo afectan la demo.")
+            index = self.cmb_user.findData("ROSA")
+            if index >= 0:
+                self.cmb_user.setCurrentIndex(index)
+            return
         if auth_service.needs_initial_setup():
             self.hint.setText(
                 f"Primer arranque: usuario ADMIN, PIN {auth_service.DEFAULT_ADMIN_PIN}. "
                 "Cámbialo en cuanto entres."
             )
-            self.hint.setStyleSheet(f"color:{DANGER}; font-weight:600;")
+            self.hint.setStyleSheet(f"color:{DANGER};")
+
+    def _recover(self) -> None:
+        from zyra.ui.dialogs.recover_pin import RecoverPinDialog
+
+        dialog = RecoverPinDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.user_name:
+            return
+        index = self.cmb_user.findData(dialog.user_name)
+        if index >= 0:
+            self.cmb_user.setCurrentIndex(index)
+        self.lbl_error.setVisible(False)
+        self.hint.setText("PIN cambiado. Ingrese con su PIN nuevo.")
+        self.hint.setStyleSheet("")
+        self.inp_pin.clear()
+        self.inp_pin.setFocus()
 
     def _attempt(self) -> None:
         name = self.cmb_user.currentData() or self.cmb_user.currentText()

@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QRadioButton,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from zyra.config.theme import DANGER, SPACE, SUCCESS, WARNING
@@ -27,10 +29,13 @@ from zyra.data.models.stock import (
     MOVE_ADJUST,
     MOVE_LOSS,
     MOVE_PURCHASE,
+    MOVE_REASONS,
     MOVE_RETURN,
     PRICE_ALL,
     PRICE_KEEP,
     PRICE_NEW_ONLY,
+    REASON_LABELS,
+    REASON_SALE_CANCELLED,
 )
 from zyra.services import stock_service
 from zyra.services.catalog_service import ProductRow
@@ -61,22 +66,25 @@ class StockEntryDialog(QDialog):
         self.setMinimumWidth(520)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
-        layout.setSpacing(SPACE[4])
+        # Márgenes de 20 px, no 24: a 543 px de alto el diálogo tiene que caber.
+        layout.setContentsMargins(SPACE[5], SPACE[5], SPACE[5], SPACE[5])
+        layout.setSpacing(SPACE[3])
 
-        layout.addWidget(label(product.name, role="title"))
+        heading = label(product.name, role="title")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
         layout.addWidget(
             label(
                 f"Código {product.display_code} · "
                 f"{fmt_qty(product.stock)} en existencia · "
-                f"costo {fmt_money(product.cost_price)} · "
+                f"costo {fmt_money(product.cost_price) if product.cost_known else 'sin costo'} · "
                 f"venta {fmt_money(product.sale_price)}",
                 role="subtitle",
             )
         )
 
         form = QFormLayout()
-        form.setSpacing(SPACE[3])
+        form.setSpacing(SPACE[2])
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         self.cmb_move = StyledCombo()
@@ -84,20 +92,26 @@ class StockEntryDialog(QDialog):
             self.cmb_move.addItem(text, value)
 
         self.inp_quantity = MoneyInput(placeholder="0")
-        self.inp_cost = MoneyInput(product.cost_price)
+        self.inp_cost = MoneyInput(product.cost_price if product.cost_known else None)
+        self.cmb_reason = StyledCombo()  # motivo de lista; sus opciones dependen del movimiento
         self.inp_supplier = FormInput("Nombre del proveedor (opcional)")
         self.inp_notes = FormInput("Nota (opcional)")
 
         form.addRow("Movimiento:", self.cmb_move)
+        form.addRow("Motivo:", self.cmb_reason)
         form.addRow("Cantidad:", self.inp_quantity)
         self._form = form
         form.addRow("Costo por pieza:", self.inp_cost)
         form.addRow("Proveedor:", self.inp_supplier)
         form.addRow("Nota:", self.inp_notes)
-        layout.addLayout(form)
-
+        self.tabs = QTabWidget()
+        entry_page = QWidget()
+        entry_layout = QVBoxLayout(entry_page)
+        entry_layout.addLayout(form)
+        self.tabs.addTab(entry_page, "Movimiento")
         self.price_card = self._build_price_section()
-        layout.addWidget(self.price_card)
+        self.tabs.addTab(self.price_card, "Precio y margen")
+        layout.addWidget(self.tabs)
 
         buttons = QHBoxLayout()
         buttons.addStretch()
@@ -113,11 +127,16 @@ class StockEntryDialog(QDialog):
         self.inp_cost.textChanged.connect(self._update_price_hint)
         self.inp_quantity.textChanged.connect(self._update_price_hint)
         self.inp_new_price.textChanged.connect(self._update_price_hint)
+        self._last_reason: dict[str, str] = {}
+        self.cmb_reason.currentIndexChanged.connect(
+            lambda _i: self._last_reason.__setitem__(self.cmb_move.currentData(), self.cmb_reason.currentData())
+        )
         self.cmb_move.currentIndexChanged.connect(self._update_visibility)
 
         self.lbl_adjust = label("", role="caption")
         self.lbl_adjust.setWordWrap(True)
-        layout.insertWidget(layout.indexOf(self.price_card), self.lbl_adjust)
+        entry_layout.addWidget(self.lbl_adjust)
+        entry_layout.addStretch()
         self.inp_quantity.textChanged.connect(self._update_adjust_hint)
 
         self._update_visibility()
@@ -169,18 +188,24 @@ class StockEntryDialog(QDialog):
 
     def _update_visibility(self) -> None:
         move = self.cmb_move.currentData()
+        reasons = [(r, REASON_LABELS[r]) for r in MOVE_REASONS[move] if r != REASON_SALE_CANCELLED]
+        self.cmb_reason.set_options(reasons, current=None)
+        self.cmb_reason.setCurrentIndex(max(0, self.cmb_reason.findData(self._last_reason.get(move))))
+        self._form.setRowVisible(self.cmb_reason, move != MOVE_PURCHASE)  # una compra solo tiene un motivo
         is_purchase = move in (MOVE_PURCHASE, MOVE_RETURN)
         # Costo y proveedor sólo significan algo si entra mercancía: en una
         # merma o un conteo eran campos de más que confundían.
         self._form.setRowVisible(self.inp_cost, is_purchase)
         self._form.setRowVisible(self.inp_supplier, move == MOVE_PURCHASE)
         # El precio sólo se decide cuando entra mercancía comprada.
-        self.price_card.setVisible(is_purchase)
+        self.tabs.setTabEnabled(1, is_purchase)
+        if not is_purchase:
+            self.tabs.setCurrentIndex(0)
         self.lbl_adjust.setVisible(move == MOVE_ADJUST)
 
         field_label = self._form.labelForField(self.inp_quantity)
         texts = {
-            MOVE_ADJUST: ("Contaste:", "Guardar conteo", "¿Cuántas hay en el anaquel?"),
+            MOVE_ADJUST: ("Cantidad contada:", "Guardar conteo", "Cantidad en el anaquel"),
             MOVE_LOSS: ("Piezas perdidas:", "Registrar merma", "0"),
         }
         caption, button, placeholder = texts.get(move, ("Cantidad:", "Registrar entrada", "0"))
@@ -206,8 +231,8 @@ class StockEntryDialog(QDialog):
                 margin = self.product.sale_price - cost
                 tone = DANGER if margin <= 0 else WARNING
                 self.lbl_hint.setText(
-                    f"El costo sube {fmt_money(extra)} por pieza y el precio no. "
-                    f"Te quedarías ganando {fmt_money(margin)} por pieza."
+                    f"El costo aumenta {fmt_money(extra)} por pieza y el precio de venta no cambia. "
+                    f"La utilidad sería de {fmt_money(margin)} por pieza."
                 )
                 self.lbl_hint.setStyleSheet(f"color:{tone};")
             else:
@@ -215,8 +240,15 @@ class StockEntryDialog(QDialog):
             return
 
         new_price = self.inp_new_price.value()
+        if abs(new_price - (self.product.sale_price or 0.0)) < 0.005:
+            # Con el precio de siempre, "sube solo a $55" (el mismo) confundía.
+            self.lbl_hint.setText(
+                f"Hoy se vende a {fmt_money(self.product.sale_price)}. Escriba el precio nuevo."
+            )
+            self.lbl_hint.setStyleSheet(f"color:{WARNING};")
+            return
         if new_price <= 0:
-            self.lbl_hint.setText("Escribe el precio nuevo.")
+            self.lbl_hint.setText("Escriba el precio nuevo.")
             self.lbl_hint.setStyleSheet(f"color:{WARNING};")
             return
 
@@ -249,7 +281,7 @@ class StockEntryDialog(QDialog):
         else:
             texto, color = f"Sobran {fmt_qty(diferencia)} piezas contra el sistema.", WARNING
         self.lbl_adjust.setText(texto)
-        self.lbl_adjust.setStyleSheet(f"color:{color}; font-weight:600;")
+        self.lbl_adjust.setStyleSheet(f"color:{color};")
 
     def _save(self) -> None:
         if self.cmb_move.currentData() == MOVE_ADJUST:
@@ -258,6 +290,7 @@ class StockEntryDialog(QDialog):
 
         quantity = self.inp_quantity.value()
         if quantity <= 0:
+            self.tabs.setCurrentIndex(0)
             warn(self, "Falta la cantidad", "¿Cuántas piezas entraron?")
             self.inp_quantity.setFocus()
             return
@@ -267,7 +300,7 @@ class StockEntryDialog(QDialog):
             stock_service.register_entry(
                 product_id=self.product.id,
                 quantity=quantity,
-                unit_cost=self.inp_cost.value(),
+                unit_cost=self.inp_cost.value() if self.inp_cost.value() > 0 else None,  # vacío = desconocido
                 move_type=self.cmb_move.currentData(),
                 price_strategy=strategy,
                 new_sale_price=(
@@ -275,6 +308,7 @@ class StockEntryDialog(QDialog):
                 ),
                 supplier=self.inp_supplier.text(),
                 notes=self.inp_notes.text(),
+                reason=self.cmb_reason.currentData(),
             )
         except StockError as exc:
             warn(self, "No se pudo registrar", str(exc))
@@ -290,11 +324,14 @@ class StockEntryDialog(QDialog):
 
     def _save_count(self) -> None:
         if not self.inp_quantity.text().strip():
-            warn(self, "Falta el conteo", "Escribe cuántas piezas contaste, aunque sea 0.")
+            self.tabs.setCurrentIndex(0)
+            warn(self, "Falta el conteo", "Escriba la cantidad contada, aunque sea 0.")
             self.inp_quantity.setFocus()
             return
         try:
-            stock_service.adjust_stock(self.product.id, self.inp_quantity.value(), self.inp_notes.text())
+            stock_service.adjust_stock(
+                self.product.id, self.inp_quantity.value(), self.inp_notes.text(), reason=self.cmb_reason.currentData()
+            )
         except StockError as exc:
             warn(self, "No se pudo ajustar", str(exc))
             return

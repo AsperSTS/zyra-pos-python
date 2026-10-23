@@ -180,3 +180,39 @@ def test_el_dueno_cambia_el_pin_de_un_empleado_sin_saber_el_actual(db):
 
     auth_service.logout()
     assert auth_service.login("PEDRO", "8264").name == "PEDRO"
+
+
+# ── Alta con correo y contraseña (para recuperar el PIN) ─────────────────
+
+
+def test_admin_con_correo_y_contrasena_puede_recuperar_su_pin(admin):
+    from zyra.services import setup_service
+
+    auth_service.create_user("MARISOL", "5829", ROLE_ADMIN, email="Marisol@Ejemplo.com", password="gerencia2026")
+    auth_service.logout()
+
+    assert setup_service.recover_pin("marisol@ejemplo.com", "gerencia2026", "7391") == "MARISOL"
+    assert auth_service.login("MARISOL", "7391").is_admin
+
+
+def test_no_se_repite_el_correo(admin):
+    auth_service.create_user("MARISOL", "5829", ROLE_ADMIN, email="jefa@ejemplo.com", password="gerencia2026")
+
+    with pytest.raises(AuthError, match="correo"):
+        auth_service.create_user("PATRICIA", "5830", ROLE_ADMIN, email="JEFA@ejemplo.com", password="gerencia2026")
+
+
+def test_contrasena_sin_correo_no_sirve(admin):
+    with pytest.raises(AuthError, match="correo"):
+        auth_service.create_user("PATRICIA", "5830", ROLE_ADMIN, password="gerencia2026")
+
+
+def test_correo_invalido(admin):
+    with pytest.raises(AuthError, match="correo"):
+        auth_service.create_user("PATRICIA", "5830", ROLE_ADMIN, email="sin-arroba")
+
+
+def test_el_cajero_no_necesita_correo(admin):
+    identificador = auth_service.create_user("PEDRO", "5831", ROLE_CASHIER)
+
+    assert identificador > 0

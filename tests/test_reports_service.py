@@ -191,7 +191,7 @@ def test_reporte_vacio(catalog):
 
     assert reporte.is_empty
     assert reporte.best_row is None
-    assert reporte.margin_pct == 0
+    assert reporte.margin_pct is None
 
 
 def test_el_cajero_no_puede_ver_reportes(catalog):
@@ -228,3 +228,30 @@ def test_exportar_ventas_con_costo_y_utilidad(catalog, tmp_path):
     assert filas[0][:3] == ["Folio", "Fecha", "Hora"]
     assert filas[1][1:3] == ["2026-09-17", "09:00"]
     assert filas[1][4:9] == ["Tarjeta", "2", "100.00", "60.00", "40.00"]
+
+
+# ── Devoluciones ─────────────────────────────────────────────────────────
+
+
+def test_las_devoluciones_se_restan_de_las_ventas(caja):
+    """"Ventas" tiene que ser dinero que el dueño de verdad se quedó."""
+    from zyra.services import returns_service
+
+    _venta(_a_las(JUEVES, 10), 100, 60)
+    venta = _dt.datetime.combine(JUEVES, _dt.time(10))
+    from zyra.data.database import session_scope
+    from zyra.data.models import Sale
+
+    with session_scope() as db:
+        sale_id = db.query(Sale.id).filter(Sale.date == venta).scalar()
+    linea = returns_service.sale_for_return(sale_id).lines[0]
+    returns_service.register_refund(sale_id, {linea.sale_item_id: 1}, when=_a_las(JUEVES, 18))
+
+    reporte = reports_service.build(JUEVES, JUEVES)
+
+    assert reporte.refunds == 50.0  # una de las dos piezas
+    assert reporte.revenue.value == 50.0
+    assert reporte.gross_revenue == 100.0
+    assert reporte.profit.value == 20.0  # 50 cobrado − 30 de costo
+    assert reporte.rows[0].refunded == 50.0
+    assert reporte.rows[0].net_revenue == 50.0

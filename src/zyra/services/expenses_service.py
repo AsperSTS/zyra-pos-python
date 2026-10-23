@@ -158,7 +158,7 @@ def add_expense(description: str, amount: float, category: str = "Otro") -> int:
 
     description = upper(description)
     if not description:
-        raise ExpenseError("Escribe en qué se gastó.")
+        raise ExpenseError("Escriba en qué se gastó.")
     if amount <= 0:
         raise ExpenseError("El monto debe ser mayor a cero.")
     if category not in EXPENSE_CATEGORIES:

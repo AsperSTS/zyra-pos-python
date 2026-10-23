@@ -8,7 +8,15 @@ from zyra.services import loans_service
 from zyra.services.loans_service import LoanError
 
 
-def test_crear_fiado(db):
+@pytest.fixture()
+def caja_creditos(as_admin):
+    from zyra.services import cash_service
+
+    cash_service.open_session()
+    return as_admin
+
+
+def test_crear_fiado(as_admin):
     loan_id = loans_service.create_loan("Carlos", 500.0, "5512345678", "Peluche")
 
     pending = loans_service.list_pending()
@@ -18,14 +26,14 @@ def test_crear_fiado(db):
     assert loans_service.total_pending() == 500.0
 
 
-def test_fiado_requiere_nombre_y_monto(db):
+def test_fiado_requiere_nombre_y_monto(as_admin):
     with pytest.raises(LoanError, match="nombre"):
         loans_service.create_loan("", 100.0)
     with pytest.raises(LoanError, match="mayor a cero"):
         loans_service.create_loan("Ana", 0.0)
 
 
-def test_abono_parcial_deja_saldo(as_admin):
+def test_abono_parcial_deja_saldo(caja_creditos):
     loan_id = loans_service.create_loan("Ana", 200.0)
 
     loans_service.register_payment(loan_id, 50.0)
@@ -36,7 +44,7 @@ def test_abono_parcial_deja_saldo(as_admin):
     assert not pending[0].is_paid
 
 
-def test_abono_completo_liquida(as_admin):
+def test_abono_completo_liquida(caja_creditos):
     loan_id = loans_service.create_loan("Ana", 200.0)
 
     loans_service.register_payment(loan_id, 200.0)
@@ -48,7 +56,7 @@ def test_abono_completo_liquida(as_admin):
     assert paid[0].date_paid is not None
 
 
-def test_abono_no_puede_exceder_el_saldo(as_admin):
+def test_abono_no_puede_exceder_el_saldo(caja_creditos):
     loan_id = loans_service.create_loan("Ana", 200.0)
     loans_service.register_payment(loan_id, 150.0)
 
@@ -56,7 +64,7 @@ def test_abono_no_puede_exceder_el_saldo(as_admin):
         loans_service.register_payment(loan_id, 100.0)
 
 
-def test_historial_de_abonos(as_admin):
+def test_historial_de_abonos(caja_creditos):
     """El monolito sólo acumulaba el total; aquí cada abono queda registrado."""
     loan_id = loans_service.create_loan("Ana", 300.0)
     loans_service.register_payment(loan_id, 100.0)
@@ -68,7 +76,7 @@ def test_historial_de_abonos(as_admin):
     assert all(pago.user_name == "ADMIN" for pago in history)
 
 
-def test_marcar_pagado_registra_el_resto(as_admin):
+def test_marcar_pagado_registra_el_resto(caja_creditos):
     loan_id = loans_service.create_loan("Ana", 300.0)
     loans_service.register_payment(loan_id, 100.0)
 
@@ -103,7 +111,7 @@ def test_credito_a_plazos_genera_el_calendario(as_admin):
     assert [pago.number for pago in calendario] == list(range(1, 9))
 
 
-def test_el_enganche_se_descuenta_del_credito(as_admin):
+def test_el_enganche_se_descuenta_del_credito(caja_creditos):
     """`amount` es lo que queda a crédito, no el precio del artículo."""
     credito = loans_service.create_credit(
         "DON JOSÉ", total_amount=4000.0, installment_count=4, down_payment=800.0
@@ -155,7 +163,7 @@ def test_el_plazo_mensual_usa_calendario_real(as_admin):
     ]
 
 
-def test_el_abono_se_aplica_al_pago_mas_viejo_primero(as_admin):
+def test_el_abono_se_aplica_al_pago_mas_viejo_primero(caja_creditos):
     """Si debes dos quincenas y pagas una y media, quedas debiendo media."""
     credito = loans_service.create_credit("ANA", total_amount=400.0, installment_count=4)
 
@@ -168,7 +176,7 @@ def test_el_abono_se_aplica_al_pago_mas_viejo_primero(as_admin):
     assert calendario[2].paid_amount == 0.0
 
 
-def test_el_vencimiento_avanza_al_liquidar_un_pago(as_admin):
+def test_el_vencimiento_avanza_al_liquidar_un_pago(caja_creditos):
     hoy = _dt.date.today()
     credito = loans_service.create_credit(
         "ANA", total_amount=400.0, installment_count=4, first_due_date=hoy
@@ -212,7 +220,7 @@ def test_lo_que_vence_pronto_se_puede_consultar(as_admin):
     assert [p.customer_name for p in proximos] == ["PROXIMO"]
 
 
-def test_liquidar_marca_todo_el_calendario_como_pagado(as_admin):
+def test_liquidar_marca_todo_el_calendario_como_pagado(caja_creditos):
     credito = loans_service.create_credit("ANA", total_amount=400.0, installment_count=4)
 
     loans_service.mark_paid(credito)
@@ -222,7 +230,7 @@ def test_liquidar_marca_todo_el_calendario_como_pagado(as_admin):
     assert loans_service.get_loan(credito).next_due_date is None
 
 
-def test_el_progreso_se_lee_como_lo_cuenta_el_cliente(as_admin):
+def test_el_progreso_se_lee_como_lo_cuenta_el_cliente(caja_creditos):
     credito = loans_service.create_credit("ANA", total_amount=400.0, installment_count=4)
     loans_service.register_payment(credito, 200.0)
 

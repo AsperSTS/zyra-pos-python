@@ -85,3 +85,8 @@ def resource_path(*parts: str) -> Path:
     """
     root = Path(sys.executable).parent / "assets" if is_frozen() else project_root() / "assets"
     return root.joinpath(*parts)
+
+
+def demo_mode() -> str:
+    """Marca de la ejecución actual; nunca se guarda en el respaldo del negocio."""
+    return os.environ.get("ZYRA_DEMO_MODE", "")

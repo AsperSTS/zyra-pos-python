@@ -6,7 +6,6 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
-    Float,
     ForeignKey,
     Integer,
     String,
@@ -14,6 +13,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from zyra.data.base import Base, utcnow
+from zyra.data.types import Money, Quantity
 
 #: Producto vendido por unidad entera (default) o por peso/medida.
 UNIT_PIECE = "PIEZA"
@@ -32,6 +32,7 @@ class Category(Base):
     name = Column(String, unique=True, nullable=False)
     #: Para ordenar en la UI: las categorías que más se venden, primero.
     sort_order = Column(Integer, default=100)
+    external_id = Column(String, index=True, nullable=True)  # id en el sistema de origen (migración)
 
     products = relationship("Product", back_populates="category")
 
@@ -83,20 +84,21 @@ class Product(Base):
     search_name = Column(String, index=True, default="")
     description = Column(String, default="")
 
-    cost_price = Column(Float, default=0.0)
-    sale_price = Column(Float, nullable=False)
+    #: NULL = costo desconocido. Jamás 0 para decir "no sé": produciría una utilidad falsa del 100 %.
+    cost_price = Column(Money, nullable=True)
+    sale_price = Column(Money, nullable=False)
 
     #: Precio que entra en vigor cuando se agote el stock viejo. Ver
     #: `zyra.services.stock_service`: permite subir el precio sólo a la
     #: mercancía nueva sin tocar la que ya estaba en el estante.
-    next_sale_price = Column(Float, nullable=True)
-    next_cost_price = Column(Float, nullable=True)
+    next_sale_price = Column(Money, nullable=True)
+    next_cost_price = Column(Money, nullable=True)
     #: Cuando `stock` baje a este número, `next_sale_price` toma el lugar de
     #: `sale_price`.
-    next_price_at_stock = Column(Float, nullable=True)
+    next_price_at_stock = Column(Quantity, nullable=True)
 
-    stock = Column(Float, default=0.0)
-    stock_min = Column(Float, default=5.0)
+    stock = Column(Quantity, default=0.0)
+    stock_min = Column(Quantity, default=5.0)
     unit = Column(String, default=UNIT_PIECE)
 
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
@@ -119,7 +121,10 @@ class Product(Base):
     )
 
     @property
-    def margin_pct(self) -> float:
+    def margin_pct(self) -> float | None:
+        """Margen sobre el precio; `None` si no se conoce el costo."""
+        if self.cost_price is None:
+            return None
         if not self.sale_price:
             return 0.0
         return (self.sale_price - self.cost_price) / self.sale_price * 100

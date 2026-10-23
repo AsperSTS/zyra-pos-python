@@ -11,11 +11,12 @@ con faltante y la gente dejaría de revisarlos, que es peor que no tenerlos.
 from __future__ import annotations
 
 import datetime as _dt
+import math
 from dataclasses import dataclass, field
 
 from loguru import logger
 from sqlalchemy import func
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import Session, joinedload
 
 from zyra.core.serialization import Serializable
 from zyra.core.text import clean
@@ -80,6 +81,11 @@ class CashSessionRow(Serializable):
         return self.counted_amount - self.expected_amount
 
     @property
+    def uncounted(self) -> bool:
+        """Turno cerrado SIN contar el cajón: tiene lo esperado, pero no hay diferencia que reportar."""
+        return self.status == STATUS_CLOSED and self.counted_amount is None
+
+    @property
     def total_sales(self) -> float:
         return self.cash_sales + self.card_sales + self.other_sales
 
@@ -104,16 +110,21 @@ def is_open() -> bool:
     return current_session() is not None
 
 
-def require_open() -> CashSessionRow:
+def require_open(db: Session | None = None) -> CashSessionRow:
     """El turno abierto, o un error que explica qué hacer.
 
     Lo llama `sales_service.checkout`: sin turno abierto no se puede cobrar,
     porque esa venta no cabría en ningún corte.
     """
-    session = current_session()
+    if db is None:
+        session = current_session()
+    else:
+        entity = (db.query(CashSession).filter(CashSession.status == STATUS_OPEN)
+            .order_by(CashSession.opened_at.desc()).first())
+        session = _to_row(db, entity) if entity is not None else None
     if session is None:
         raise CashError(
-            "No hay una caja abierta. Abre la caja con el fondo inicial antes "
+            "No hay una caja abierta. Abra la caja con el fondo inicial antes "
             "de empezar a vender."
         )
     return session
@@ -126,14 +137,11 @@ def open_session(opening_amount: float = 0.0, notes: str = "") -> CashSessionRow
     """Abre el turno con el fondo declarado."""
     user = auth_service.require("abrir_caja")
 
-    if opening_amount < 0:
-        raise CashError("El fondo inicial no puede ser negativo.")
-    if is_open():
-        raise CashError(
-            "Ya hay una caja abierta. Ciérrala antes de abrir otra."
-        )
-
-    with session_scope() as db:
+    if not math.isfinite(opening_amount) or opening_amount < 0:
+        raise CashError("El fondo inicial debe ser un número válido, mayor o igual a cero.")
+    with session_scope(write=True) as db:
+        if db.query(CashSession.id).filter(CashSession.status == STATUS_OPEN).first():
+            raise CashError("Ya hay una caja abierta. Ciérrala antes de abrir otra.")
         entity = CashSession(
             status=STATUS_OPEN,
             opened_by_id=user.user_id,
@@ -158,14 +166,18 @@ def open_session(opening_amount: float = 0.0, notes: str = "") -> CashSessionRow
     return row
 
 
-def close_session(counted_amount: float, notes: str = "") -> CashSessionRow:
-    """Cierra el turno con el conteo físico y congela el corte."""
+def close_session(counted_amount: float | None, notes: str = "") -> CashSessionRow:
+    """Cierra el turno con el conteo físico y congela el corte.
+
+    `counted_amount=None` es el cierre SIN CONTEO: se congela lo esperado pero no se inventa un conteo (ni un 0 que
+    parecería un faltante). Queda registrado como "sin conteo" y no cuenta como diferencia.
+    """
     user = auth_service.require("cerrar_caja")
 
-    if counted_amount < 0:
-        raise CashError("El conteo no puede ser negativo.")
+    if counted_amount is not None and (not math.isfinite(counted_amount) or counted_amount < 0):
+        raise CashError("El conteo debe ser un número válido, mayor o igual a cero.")
 
-    with session_scope() as db:
+    with session_scope(write=True) as db:
         entity = (
             db.query(CashSession)
             .options(joinedload(CashSession.movements))
@@ -202,14 +214,20 @@ def close_session(counted_amount: float, notes: str = "") -> CashSessionRow:
     from zyra.services import audit_service
 
     difference = row.difference
-    detail = f"Contado {counted_amount:.2f}, esperado {expected:.2f}"
+    detail = (
+        f"Cierre sin conteo, esperado {expected:.2f}"
+        if counted_amount is None
+        else f"Contado {counted_amount:.2f}, esperado {expected:.2f}"
+    )
     if abs(difference) >= 0.01:
         detail += f", diferencia {difference:+.2f}"
     audit_service.record(
         AUDIT_CASH_CLOSE, detail, target_type="caja", target_id=row.id
     )
 
-    if abs(difference) >= 0.01:
+    if counted_amount is None:
+        logger.info(f"Cierre sin conteo por {user.name}")
+    elif abs(difference) >= 0.01:
         logger.warning(f"Corte con diferencia de {difference:+.2f} ({user.name})")
     else:
         logger.info(f"Corte cuadrado por {user.name}")
@@ -225,17 +243,16 @@ def register_movement(
     """Entrada o salida de efectivo que no es una venta."""
     user = auth_service.require("movimiento_caja")
 
-    if amount <= 0:
+    if not math.isfinite(amount) or amount <= 0:
         raise CashError("El monto debe ser mayor a cero.")
     if move_type not in CASH_MOVE_LABELS:
         raise CashError(f"Tipo de movimiento desconocido: {move_type}")
     if not reason.strip():
         # Sin motivo, un retiro es indistinguible de un faltante.
-        raise CashError("Escribe el motivo del movimiento.")
+        raise CashError("Escriba el motivo del movimiento.")
 
-    session = require_open()
-
-    with session_scope() as db:
+    with session_scope(write=True) as db:
+        session = require_open(db)
         entity = CashMovement(
             session_id=session.id,
             move_type=move_type,
@@ -259,6 +276,25 @@ def register_movement(
     )
     logger.info(f"{row.move_label}: {amount:.2f} ({reason}) por {user.name}")
     return row
+
+
+def _record_operation_movement(db: Session, amount: float, move_type: str, reason: str) -> None:
+    """Efecto de una operación autorizada, en su misma transacción.
+
+    Sólo lo invocan abonos/enganches y devoluciones tras comprobar su permiso.
+    No expone al cajero la capacidad de registrar retiros libres.
+    """
+    if not math.isfinite(amount) or amount <= 0 or move_type not in CASH_MOVE_LABELS:
+        raise CashError("El movimiento de efectivo no es válido.")
+    user = auth_service.current()
+    if user is None:
+        raise CashError("Inicia sesión antes de mover efectivo.")
+    register = require_open(db)
+    db.add(CashMovement(
+        session_id=register.id, amount=amount, move_type=move_type,
+        reason=clean(reason), user_id=user.user_id, user_name=user.name,
+    ))
+    db.flush()
 
 
 # ── Consulta ─────────────────────────────────────────────────────────────

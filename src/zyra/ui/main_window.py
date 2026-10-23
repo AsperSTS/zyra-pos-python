@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 from loguru import logger
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QMainWindow,
+    QSizePolicy,
     QStackedWidget,
     QWidget,
 )
 
 from zyra import APP_NAME
+from zyra.config.paths import demo_mode
 from zyra.config.settings import get_settings
-from zyra.config.theme import Breakpoint, breakpoint_for
+from zyra.config.shortcuts import NAV_SHORTCUTS
+from zyra.config.theme import SIDEBAR_COMPACT_BELOW, Breakpoint, breakpoint_for
 from zyra.services import auth_service
 from zyra.ui.helpers import confirm, inform, warn
 from zyra.ui.responsive import ResponsiveMixin
@@ -35,15 +38,22 @@ from zyra.ui.views import (
 PAGE_POS = 0
 PAGE_CASH = 1
 PAGE_DASHBOARD = 2
-
+PAGE_INSIGHTS = 3
+PAGE_INVENTORY = 4
+PAGE_LOANS = 5
+PAGE_REPORTS = 6
+PAGE_EXPENSES = 7
+PAGE_SETTINGS = 8
 
 class MainWindow(ResponsiveMixin, QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         settings = get_settings()
-        self.setWindowTitle(f"{APP_NAME} — {settings.business_name}")
+        self.setWindowTitle(f"{APP_NAME} — {settings.business_name}" +
+                            (" — DEMO · datos ficticios" if demo_mode() else ""))
         # Mínimo real, no 1280: en una laptop de 13" con escalado, 1280 no cabe.
-        self.setMinimumSize(940, 620)
+        self.setMinimumWidth(940)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -56,9 +66,15 @@ class MainWindow(ResponsiveMixin, QMainWindow):
         self.sidebar.logout_requested.connect(self._logout)
 
         self.stack = QStackedWidget()
+        # La pila no le pide altura a la ventana: si una pantalla es más alta que el
+        # espacio, se ve en la prueba de desbordes en vez de estirar la ventana
+        # fuera de la pantalla.
+        self.stack.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
 
-        # El dashboard se crea primero: POS y Fiados le avisan cuando cambian
-        # los números. El orden debe coincidir con NAV_ITEMS.
+        # El tablero se crea primero: POS y Fiados le avisan cuando cambian los números. El orden debe coincidir con NAV_ITEMS.
+        # Todas las pantallas se arman aquí, ANTES de mostrar la ventana. Se probó armarlas bajo demanda y en segundo plano
+        # (arranque ~0.5 s más rápido), pero construir pantallas pesadas con la ventana ya visible y activa produjo cierres
+        # inesperados intermitentes en Qt; en una caja registradora la estabilidad vale más que medio segundo.
         self.dashboard = DashboardView()
         self.dashboard.navigate_requested.connect(self.navigate_to)
         self.cash = CashView(on_change=self.dashboard.notify_changed)
@@ -79,12 +95,17 @@ class MainWindow(ResponsiveMixin, QMainWindow):
         ]
         for view in self.views:
             self.stack.addWidget(view)
+        self.views[PAGE_SETTINGS].branding_changed.connect(self.sidebar.refresh_brand)
 
         root.addWidget(self.sidebar)
         root.addWidget(self.stack, 1)
 
         for index, item in enumerate(NAV_ITEMS):
             QShortcut(QKeySequence(item.shortcut), self, lambda i=index: self.navigate(i))
+        # F1–F4 como la barra de Eleventa: el cajero que viene de ahí las
+        # busca antes que Ctrl+número.
+        for key, section in NAV_SHORTCUTS:
+            QShortcut(QKeySequence(key), self, lambda s=section: self.navigate_to(s))
 
         self.sidebar.apply_permissions()
         self.sidebar.refresh_user()
@@ -94,6 +115,56 @@ class MainWindow(ResponsiveMixin, QMainWindow):
 
         self._install_checkpoint()
         self._install_idle_watch()
+        self._restore_geometry(settings)
+
+    # ── Tamaño de la ventana ─────────────────────────────────────────────
+
+    def _restore_geometry(self, settings) -> None:
+        """Abre del tamaño en que se cerró la última vez."""
+        # La barra debe estar compacta ANTES de mostrar la ventana. Si no, Qt le impone
+        # su altura normal (~650 px) y una ventana de 543 px abre más alta que la pantalla.
+        if settings.window_maximized or settings.window_width <= 0:
+            screen = self.screen().availableGeometry() if self.screen() else None
+            self.sidebar.set_compact(screen is not None and screen.height() < SIDEBAR_COMPACT_BELOW)
+            self.showMaximized()
+            return
+        self.sidebar.set_compact(settings.window_height < SIDEBAR_COMPACT_BELOW)
+        screen = self.screen().availableGeometry() if self.screen() else None
+        width = settings.window_width
+        height = settings.window_height
+        if screen is not None:
+            # La pantalla pudo cambiar (otro monitor, otra resolución): si no
+            # cabe, se abre maximizada en vez de fuera de la vista.
+            if width > screen.width() or height > screen.height():
+                self.showMaximized()
+                return
+        self.resize(width, height)
+
+    def _save_geometry(self) -> None:
+        settings = get_settings()
+        settings.window_maximized = self.isMaximized()
+        if not self.isMaximized():
+            settings.window_width = self.width()
+            settings.window_height = self.height()
+        try:
+            settings.save()
+        except OSError as exc:
+            # Que no se pueda guardar el tamaño no es motivo para no cerrar.
+            logger.warning(f"No se pudo guardar el tamaño de la ventana: {exc}")
+
+    def resizeEvent(self, event):  # noqa: N802 - API de Qt
+        super().resizeEvent(event)
+        self.sidebar.set_compact(self.height() < SIDEBAR_COMPACT_BELOW)
+
+    def closeEvent(self, event):  # noqa: N802 - API de Qt
+        if self._current_index >= 0:
+            self.views[self._current_index].on_leave()
+        self._checkpoint_timer.stop()
+        if self._idle_timer is not None:
+            self._idle_timer.stop()
+            QApplication.instance().removeEventFilter(self)
+        self._save_geometry()
+        super().closeEvent(event)
 
     # ── Persistencia periódica ───────────────────────────────────────────
 
@@ -101,9 +172,9 @@ class MainWindow(ResponsiveMixin, QMainWindow):
         """Vuelca el WAL al archivo principal cada tantos minutos.
 
         En modo WAL, las escrituras recientes viven en `zyra.db-wal`. Si se va
-        la luz, SQLite las recupera al reabrir — pero acotar la ventana reduce
-        lo que está en juego. Con 5 minutos, un apagón cuesta a lo más 5
-        minutos de ventas en vez de todo lo que llevara la app abierta.
+        la luz, SQLite recupera las transacciones confirmadas al reabrir.
+        El checkpoint limita el tamaño del WAL; no determina cada cuánto se
+        guardan las ventas ni permite copiar sólo el .db como respaldo.
 
         Es barato: si no hay nada que volcar, no hace nada.
         """
@@ -165,7 +236,7 @@ class MainWindow(ResponsiveMixin, QMainWindow):
             self,
             "Sesión cerrada",
             f"Se cerró la sesión por {minutes:.0f} minutos sin actividad.\n\n"
-            "Vuelve a entrar con tu PIN.",
+            "Vuelva a ingresar con su PIN.",
         )
         auth_service.logout()
         self.close()
@@ -199,8 +270,8 @@ class MainWindow(ResponsiveMixin, QMainWindow):
             warn(
                 self,
                 "Sin permiso",
-                f"Tu rol no tiene acceso a {item.label}.\n"
-                "Pídeselo al administrador.",
+                f"Su rol no tiene acceso a {item.label}.\n"
+                "Solicítelo al administrador.",
             )
             return
 

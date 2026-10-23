@@ -26,7 +26,7 @@ def test_valida_campos_obligatorios(as_admin):
 
 def test_no_admite_costo_mayor_que_el_precio(as_admin):
     """Vender por debajo del costo casi siempre es un dedazo al capturar."""
-    with pytest.raises(CatalogError, match="perderías dinero"):
+    with pytest.raises(CatalogError, match="se vendería con pérdida"):
         catalog_service.create_product(
             {"barcode": "9", "name": "X", "sale_price": 5.0, "cost_price": 9.0}
         )
@@ -87,12 +87,12 @@ def test_producto_comun_exige_el_costo(as_admin):
     En un negocio informal buena parte del catálogo entra por aquí; si el costo
     se queda en cero, todos los números del negocio salen inflados.
     """
-    with pytest.raises(CatalogError, match="en cuánto lo compraste"):
+    with pytest.raises(CatalogError, match="Falta el costo"):
         catalog_service.quick_create("COMAL DE BARRO", 180.0, cost_price=0.0)
 
 
 def test_producto_comun_rechaza_vender_bajo_el_costo(as_admin):
-    with pytest.raises(CatalogError, match="perderías dinero"):
+    with pytest.raises(CatalogError, match="se vendería con pérdida"):
         catalog_service.quick_create("COMAL", 100.0, cost_price=150.0)
 
 
@@ -171,3 +171,19 @@ def test_editar_sin_cambiar_precio_no_ensucia_el_historial(catalog):
     catalog_service.update_product(producto.id, _datos(producto, description="LATA"))
 
     assert stock_service.price_history(producto.id) == []
+
+
+def test_producto_comun_guarda_el_codigo_escaneado(as_admin):
+    """Si se escaneó, la próxima vez que se escanee debe encontrarlo."""
+    creado = catalog_service.quick_create(
+        "SALSA VALENTINA", 22.0, cost_price=14.0, barcode="7501234599990"
+    )
+
+    assert creado.barcode == "7501234599990"
+    assert creado.internal_code is None
+    assert catalog_service.find_by_code("7501234599990").name == "SALSA VALENTINA"
+
+
+def test_producto_comun_no_repite_un_codigo_ajeno(catalog):
+    with pytest.raises(CatalogError, match="ya es de otro producto"):
+        catalog_service.quick_create("OTRA COSA", 22.0, cost_price=14.0, barcode="1001")

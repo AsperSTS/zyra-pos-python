@@ -11,12 +11,29 @@
 - **El cambio en grande**: es el número que el cajero tiene que leer mientras
   cuenta monedas, así que es lo más visible del diálogo después del total.
 - **Enter cobra**. Si falta dinero, el botón se deshabilita y dice cuánto falta.
+
+## La ventana no cambia de tamaño
+
+Cada forma de pago tiene su panel en un `QStackedWidget`. Antes se escondían
+widgets sueltos y la ventana se quedaba del tamaño anterior: al elegir
+*Tarjeta*, la tarjeta del total se estiraba a media ventana y quedaban huecos
+enormes. Ahora mide siempre lo mismo y los botones no brincan de lugar.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QButtonGroup, QDialog, QGridLayout, QHBoxLayout, QVBoxLayout
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLayout,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from zyra.config.theme import DANGER, DANGER_BG, INK, LIME_SOFT, SPACE, SUCCESS
 from zyra.core.formatting import fmt_money
@@ -52,13 +69,20 @@ class PaymentDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
-        layout.setSpacing(SPACE[5])
+        layout.setSpacing(SPACE[4])
+        # La ventana mide lo que pide su contenido, ni más ni menos.
+        layout.setSizeConstraint(QLayout.SetFixedSize)
 
         layout.addWidget(self._build_total())
         layout.addLayout(self._build_methods())
 
+        self.panels = QStackedWidget()
+        layout.addWidget(self.panels)
+
         # ── Efectivo ─────────────────────────────────────────────────────
-        self.cash_box = QVBoxLayout()
+        cash_page = QWidget()
+        self.cash_box = QVBoxLayout(cash_page)
+        self.cash_box.setContentsMargins(0, 0, 0, 0)
         self.cash_box.setSpacing(SPACE[3])
         self.lbl_received = label("¿Con cuánto paga?", role="overline")
         self.cash_box.addWidget(self.lbl_received)
@@ -89,10 +113,25 @@ class PaymentDialog(QDialog):
         change_layout.addStretch()
         change_layout.addWidget(self.lbl_change)
         self.cash_box.addWidget(self.change_card)
-        layout.addLayout(self.cash_box)
+        self.cash_box.addStretch()
+        self.panels.addWidget(cash_page)
+
+        # ── Tarjeta / transferencia ──────────────────────────────────────
+        other_page = QWidget()
+        other_box = QVBoxLayout(other_page)
+        other_box.setContentsMargins(0, 0, 0, 0)
+        other_box.setSpacing(SPACE[2])
+        other_box.addWidget(label("Antes de confirmar", role="overline"))
+        self.lbl_other_hint = label("", role="subtitle")
+        self.lbl_other_hint.setWordWrap(True)
+        other_box.addWidget(self.lbl_other_hint)
+        other_box.addStretch()
+        self.panels.addWidget(other_page)
 
         # ── Fiado ────────────────────────────────────────────────────────
-        self.credit_box = QVBoxLayout()
+        credit_page = QWidget()
+        self.credit_box = QVBoxLayout(credit_page)
+        self.credit_box.setContentsMargins(0, 0, 0, 0)
         self.credit_box.setSpacing(SPACE[2])
         self.lbl_customer = label("¿A nombre de quién?", role="overline")
         self.inp_customer = SuggestingLineEdit("NOMBRE DEL CLIENTE")
@@ -106,7 +145,8 @@ class PaymentDialog(QDialog):
         self.lbl_credit_hint.setWordWrap(True)
         for widget in (self.lbl_customer, self.inp_customer, self.lbl_credit_hint):
             self.credit_box.addWidget(widget)
-        layout.addLayout(self.credit_box)
+        self.credit_box.addStretch()
+        self.panels.addWidget(credit_page)
 
         # ── Botones ──────────────────────────────────────────────────────
         buttons = QHBoxLayout()
@@ -118,6 +158,11 @@ class PaymentDialog(QDialog):
         self.btn_ok.setProperty("size", "lg")
         self.btn_ok.setDefault(True)
         self.btn_ok.clicked.connect(self.accept)
+        # Como en Eleventa: F1 y F2 cobran desde la ventana de cobro (allá F1
+        # además imprime; aquí igual, hasta que haya impresión de tickets).
+        # Se respeta si el botón está deshabilitado: falta dinero o el nombre.
+        for key in ("F1", "F2", "F12"):
+            QShortcut(QKeySequence(key), self, lambda: self.btn_ok.isEnabled() and self.btn_ok.click())
         buttons.addWidget(cancel, 1)
         buttons.addWidget(self.btn_ok, 2)
         layout.addLayout(buttons)
@@ -135,9 +180,9 @@ class PaymentDialog(QDialog):
         column = QVBoxLayout()
         column.setSpacing(2)
         caption = label("Total a cobrar")
-        caption.setStyleSheet("color:#C9CCD3; font-size:13px; font-weight:600;")
+        caption.setStyleSheet("color:#C9CCD3; font-size:13px;")
         amount = label(fmt_money(self.total))
-        amount.setStyleSheet("color:#FFFFFF; font-size:36px; font-weight:800;")
+        amount.setStyleSheet("color:#FFFFFF; font-size:36px; font-weight:600;")
         amount.setAccessibleName(f"Total a cobrar {fmt_money(self.total)}")
         column.addWidget(caption)
         column.addWidget(amount)
@@ -162,7 +207,7 @@ class PaymentDialog(QDialog):
             chip.setMinimumHeight(52)
             if value == PAYMENT_CREDIT and not allowed_credit:
                 chip.setEnabled(False)
-                chip.setToolTip("Tu rol no puede dar fiado")
+                chip.setToolTip("Su rol no puede dar fiado")
             self._method_group.addButton(chip)
             self._method_buttons[value] = chip
             chip.clicked.connect(lambda _c=False, v=value: self._select_method(v))
@@ -187,24 +232,21 @@ class PaymentDialog(QDialog):
 
         is_cash = method == PAYMENT_CASH
         is_credit = method == PAYMENT_CREDIT
-        for index in range(self.cash_box.count()):
-            item = self.cash_box.itemAt(index)
-            if item.widget():
-                item.widget().setVisible(is_cash)
-        for chip in self._quick_buttons:
-            chip.setVisible(is_cash)
-        for index in range(self.credit_box.count()):
-            widget = self.credit_box.itemAt(index).widget()
-            if widget:
-                widget.setVisible(is_credit)
+        self.panels.setCurrentIndex(0 if is_cash else 2 if is_credit else 1)
 
         if is_credit:
             self.inp_customer.setFocus()
         elif is_cash:
             self.inp_paid.setFocus()
             self.inp_paid.selectAll()
+        else:
+            self.lbl_other_hint.setText(
+                f"Cobre {fmt_money(self.total)} en la terminal y espere el comprobante."
+                if method == "tarjeta"
+                else f"Revise que la transferencia de {fmt_money(self.total)} ya llegó a su cuenta."
+            )
+            self.btn_ok.setFocus()
 
-        self.adjustSize()
         self._recalculate()
 
     def _set_paid(self, amount: float) -> None:
@@ -216,7 +258,7 @@ class PaymentDialog(QDialog):
         if self._method == PAYMENT_CREDIT:
             has_customer = bool(self.inp_customer.text().strip())
             self.btn_ok.setEnabled(has_customer)
-            self.btn_ok.setText("Anotar fiado" if has_customer else "Escribe el nombre")
+            self.btn_ok.setText("Anotar fiado" if has_customer else "Escriba el nombre")
             return
 
         if self._method != PAYMENT_CASH:
@@ -231,13 +273,13 @@ class PaymentDialog(QDialog):
         if enough:
             self.lbl_change_caption.setText("Cambio")
             self.lbl_change.setText(fmt_money(max(0.0, change)))
-            self.lbl_change.setStyleSheet(f"color:{SUCCESS if change > 0.001 else INK}; font-size:30px; font-weight:800;")
+            self.lbl_change.setStyleSheet(f"color:{SUCCESS if change > 0.001 else INK}; font-size:30px; font-weight:600;")
             self.change_card.setStyleSheet(f"#ZyraCard {{ background:{LIME_SOFT}; border-color:{LIME_SOFT}; }}")
             self.btn_ok.setText("Cobrar")
         else:
             self.lbl_change_caption.setText("Faltan")
             self.lbl_change.setText(fmt_money(abs(change)))
-            self.lbl_change.setStyleSheet(f"color:{DANGER}; font-size:30px; font-weight:800;")
+            self.lbl_change.setStyleSheet(f"color:{DANGER}; font-size:30px; font-weight:600;")
             self.change_card.setStyleSheet(f"#ZyraCard {{ background:{DANGER_BG}; border-color:{DANGER_BG}; }}")
             self.btn_ok.setText(f"Faltan {fmt_money(abs(change))}")
         self.btn_ok.setEnabled(enough)
@@ -247,6 +289,10 @@ class PaymentDialog(QDialog):
     def get_values(self) -> tuple[str, float, str]:
         """(método, monto recibido, nombre del cliente si es fiado)."""
         method = self._method
-        paid = self.inp_paid.value(self.total) if method == PAYMENT_CASH else self.total
+        paid = (
+            self.inp_paid.value(self.total)
+            if method == PAYMENT_CASH
+            else 0.0 if method == PAYMENT_CREDIT else self.total
+        )
         customer = self.inp_customer.text().strip() if method == PAYMENT_CREDIT else ""
         return method, paid, customer

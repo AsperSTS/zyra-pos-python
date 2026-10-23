@@ -16,11 +16,10 @@ al hacer pedido al proveedor: "¿qué me falta?" sin tener que ordenar columnas.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
-    QHBoxLayout,
     QVBoxLayout,
     QWidget,
 )
@@ -32,16 +31,18 @@ from zyra.services import auth_service, catalog_service, reports_service
 from zyra.services.catalog_service import CatalogError, ProductRow
 from zyra.ui.dialogs import ProductDialog, StockEntryDialog
 from zyra.ui.dialogs.barcodes import BarcodesDialog
-from zyra.ui.helpers import ALIGN_RIGHT, cell, centered, confirm, error, inform, money_cell
-from zyra.ui.responsive import ResponsiveGrid
+from zyra.ui.helpers import ALIGN_RIGHT, cell, confirm, error, inform, money_cell
+from zyra.ui.responsive import FlowRow, ResponsiveGrid
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import (
-    Badge,
+    DRAW_ROLE,
+    ActionsDelegate,
+    BadgeDelegate,
     Card,
-    IconButton,
     KPICard,
     PrimaryButton,
     SearchLineEdit,
+    RowAction,
     SecondaryButton,
     SegmentedControl,
     StyledCombo,
@@ -58,8 +59,9 @@ FILTER_NO_BARCODE = "sin_codigo"
 
 
 class InventoryView(BaseView):
+    cache_by_revision = True  # solo depende de los datos: si nada cambió, no se vuelve a armar
     title = "Inventario"
-    subtitle = "Tu catálogo y lo que hay en existencia"
+    subtitle = "Catálogo y existencias"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -75,10 +77,14 @@ class InventoryView(BaseView):
         self.btn_export.clicked.connect(self._export_csv)
         self.btn_new = PrimaryButton("Nuevo producto", "agregar")
         self.btn_new.clicked.connect(self._create)
+        self.btn_print = SecondaryButton("Imprimir códigos", "imprimir")
+        self.btn_print.setToolTip("Hoja para escanear desde la caja, o etiquetas para pegar")
+        self.btn_print.clicked.connect(self._print_codes)
         header.addWidget(self.btn_export)
+        header.addWidget(self.btn_print)
         header.addWidget(self.btn_new)
 
-        self.metrics = ResponsiveGrid(min_item_width=210)
+        self.metrics = ResponsiveGrid(min_item_width=180)
         layout.addWidget(self.metrics)
 
         layout.addWidget(self._build_toolbar())
@@ -87,15 +93,23 @@ class InventoryView(BaseView):
             ["CÓDIGO", "PRODUCTO", "CATEGORÍA", "COSTO", "PRECIO", "MARGEN", "EXISTENCIA", ""],
             empty_icon="inventario",
             empty_title="No hay productos que coincidan",
-            empty_hint="Cambia el filtro o la búsqueda, o da de alta un producto nuevo.",
+            empty_hint="Cambie el filtro o la búsqueda, o registre un producto nuevo.",
             stretch_column=COL_NAME,
             numeric_columns=(COL_COST, COL_PRICE, COL_MARGIN),
         )
-        self.table.table.fix_column_width(COL_STOCK, 130)
+        for column, width in ((COL_CODE, 150), (COL_CATEGORY, 140), (COL_COST, 105), (COL_PRICE, 110), (COL_MARGIN, 90), (COL_STOCK, 150)):
+            self.table.table.fix_column_width(column, width)
         self.table.table.fix_column_width(COL_ACTIONS, 180)
         # Filas de 48 px: con botones de acción, las de 40 los recortaban.
         self.table.table.set_touch_mode(True)
         self.table.table.cellDoubleClicked.connect(lambda row, _col: self._edit(row))
+        # La existencia y las acciones se PINTAN (no son widgets por fila): ver `ui/widgets/delegates.py`.
+        table = self.table.table
+        table.setMouseTracking(True)
+        table.setItemDelegateForColumn(COL_STOCK, BadgeDelegate(table))
+        self._actions_delegate = ActionsDelegate(table)
+        self._actions_delegate.triggered.connect(self._on_row_action)
+        table.setItemDelegateForColumn(COL_ACTIONS, self._actions_delegate)
 
         card = Card()
         card_layout = QVBoxLayout(card)
@@ -111,10 +125,7 @@ class InventoryView(BaseView):
         self._search_timer.timeout.connect(self.refresh)
 
     def _build_toolbar(self) -> QWidget:
-        row_widget = QWidget()
-        row = QHBoxLayout(row_widget)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(SPACE[3])
+        row_widget = FlowRow()
 
         self.txt_search = SearchLineEdit("Buscar por nombre o código…")
         self.txt_search.setMinimumWidth(260)
@@ -134,10 +145,9 @@ class InventoryView(BaseView):
         )
         self.filters.changed.connect(self._on_filter)
 
-        row.addWidget(self.txt_search, 2)
-        row.addWidget(self.cmb_category, 1)
-        row.addStretch()
-        row.addWidget(self.filters)
+        row_widget.add(self.txt_search)
+        row_widget.add(self.cmb_category)
+        row_widget.add(self.filters)
         return row_widget
 
     # ── Datos ────────────────────────────────────────────────────────────
@@ -212,47 +222,74 @@ class InventoryView(BaseView):
 
     def _render_table(self) -> None:
         tabla = self.table.table
+        tabla.setUpdatesEnabled(False)  # una sola pintada al final, no una por celda
+        try:
+            self._fill_table(tabla)
+        finally:
+            tabla.setUpdatesEnabled(True)
+
+    def _fill_table(self, tabla) -> None:
         self.table.set_row_count(len(self._rows))
-        can_edit = auth_service.can("editar_producto")
-        can_stock = auth_service.can("entrada_stock")
+        self._actions_delegate.clear_hover()
+        actions = self._row_actions(auth_service.can("editar_producto"), auth_service.can("entrada_stock"))
 
         for row, product in enumerate(self._rows):
             tabla.setItem(row, COL_CODE, cell(product.display_code, tooltip=_codes_tooltip(product)))
             name = product.name
             if product.barcode_count > 1:
                 name = f"{name}   ·  {product.barcode_count} códigos"
-            tabla.setItem(row, COL_NAME, cell(name, bold=True))
+            tabla.setItem(row, COL_NAME, cell(name, bold=True, tooltip=name))
             tabla.setItem(row, COL_CATEGORY, cell(product.category_name.title()))
-            tabla.setItem(row, COL_COST, money_cell(product.cost_price))
+            tabla.setItem(row, COL_COST, money_cell(product.cost_price) if product.cost_known else cell("—", align=ALIGN_RIGHT))
             tabla.setItem(row, COL_PRICE, money_cell(product.sale_price, bold=True))
             tabla.setItem(
                 row,
                 COL_MARGIN,
-                cell(f"{product.margin_pct:.0f}%", color=_margin_color(product.margin_pct), align=ALIGN_RIGHT),
+                cell("—", align=ALIGN_RIGHT) if product.margin_pct is None
+                else cell(f"{product.margin_pct:.0f}%", color=_margin_color(product.margin_pct), align=ALIGN_RIGHT),
             )
-            tabla.setCellWidget(row, COL_STOCK, _stock_badge(product))
-            tabla.setCellWidget(row, COL_ACTIONS, self._actions(row, can_edit, can_stock))
+            stock = cell("")
+            stock.setData(DRAW_ROLE, _stock_badge(product))
+            tabla.setItem(row, COL_STOCK, stock)
+            acciones = cell("")
+            acciones.setData(DRAW_ROLE, actions)  # la misma lista para todas las filas: lo que el rol puede hacer
+            acciones.setFlags(acciones.flags() & ~Qt.ItemIsSelectable)
+            tabla.setItem(row, COL_ACTIONS, acciones)
+        self._update_columns()
 
-    def _actions(self, row: int, can_edit: bool, can_stock: bool) -> QWidget:
+    def _update_columns(self) -> None:
+        # Priorizar nombre, precio, existencia y acciones en pantallas chicas.
+        # Los demás datos siguen disponibles en Editar producto.
+        compact = self.width() < 1180
+        for column in (COL_CATEGORY, COL_COST, COL_MARGIN):
+            self.table.table.setColumnHidden(column, compact)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "table"):
+            self._update_columns()
+
+    @staticmethod
+    def _row_actions(can_edit: bool, can_stock: bool) -> list[RowAction]:
         """Acciones con ícono y descripción. Sólo las que el rol puede usar."""
-        buttons = []
+        actions = []
         if can_stock:
-            entrada = IconButton("entrada", "Registrar entrada de mercancía", variant="secondary", size=32)
-            entrada.clicked.connect(lambda _c=False, i=row: self._stock_entry(i))
-            buttons.append(entrada)
+            actions.append(RowAction("entrada", "entrada", "Registrar entrada de mercancía"))
         if can_edit:
-            editar = IconButton("editar", "Editar producto", variant="secondary", size=32)
-            editar.clicked.connect(lambda _c=False, i=row: self._edit(i))
-            codigos = IconButton("codigo", "Códigos de barras", variant="secondary", size=32)
-            codigos.clicked.connect(lambda _c=False, i=row: self._barcodes(i))
-            quitar = IconButton("borrar", "Desactivar producto", variant="danger-soft", size=32)
-            quitar.clicked.connect(lambda _c=False, i=row: self._deactivate(i))
-            buttons.extend((editar, codigos, quitar))
-        return centered(*buttons, align_left=True)
+            actions += [
+                RowAction("editar", "editar", "Editar producto"),
+                RowAction("codigos", "codigo", "Códigos de barras"),
+                RowAction("quitar", "borrar", "Desactivar producto", danger=True),
+            ]
+        return actions
+
+    def _on_row_action(self, row: int, key: str) -> None:
+        {"entrada": self._stock_entry, "editar": self._edit, "codigos": self._barcodes, "quitar": self._deactivate}[key](row)
 
     def _update_permissions(self) -> None:
         self.btn_new.setVisible(auth_service.can("editar_producto"))
         self.btn_export.setVisible(auth_service.can("exportar"))
+        self.btn_print.setVisible(auth_service.can("imprimir_codigos"))
 
     # ── Acciones ─────────────────────────────────────────────────────────
 
@@ -312,6 +349,11 @@ class InventoryView(BaseView):
             return
         self.refresh()
 
+    def _print_codes(self) -> None:
+        from zyra.ui.dialogs.print_codes import PrintCodesDialog
+
+        PrintCodesDialog(self._rows, self).exec()
+
     def _export_csv(self) -> None:
         path, _filter = QFileDialog.getSaveFileName(self, "Exportar catálogo", "inventario.csv", "CSV (*.csv)")
         if not path:
@@ -332,17 +374,16 @@ def _margin_color(margin: float) -> str:
     return DANGER
 
 
-def _stock_badge(product: ProductRow) -> QWidget:
-    """Existencia con su estado. Texto + color, nunca sólo color."""
+def _stock_badge(product: ProductRow) -> tuple[str, str, str]:
+    """Existencia con su estado: (texto, tono, descripción). Texto + color, nunca sólo color."""
     cantidad = fmt_qty(product.stock)
     if product.stock <= 0:
-        badge = Badge("Agotado", "danger")
+        text, tone = "Agotado", "danger"
     elif product.is_low_stock:
-        badge = Badge(f"{cantidad} · bajo", "warning")
+        text, tone = f"{cantidad} · bajo", "warning"
     else:
-        badge = Badge(cantidad, "neutral")
-    badge.setToolTip(f"Existencia {cantidad} · mínimo {fmt_qty(product.stock_min)}")
-    return centered(badge, align_left=True)
+        text, tone = cantidad, "neutral"
+    return text, tone, f"Existencia {cantidad} · mínimo {fmt_qty(product.stock_min)}"
 
 
 def _codes_tooltip(product: ProductRow) -> str:

@@ -64,6 +64,7 @@ ICONS: dict[str, str] = {
     "agregar": "ph.plus",
     "quitar": "ph.minus",
     "borrar": "ph.trash",
+    "descuento": "ph.percent",
     "cerrar": "ph.x",
     "confirmar": "ph.check",
     "editar": "ph.pencil-simple",

@@ -53,6 +53,17 @@ jobs:
       - name: Compilar
         run: python build\build_windows.py --clean ${{ inputs.onefile && '--onefile' || '' }}
 
+      # El .exe es de ventanas (sin consola): se espera a que termine y se lee su reporte. Si algo del empaquetado
+      # falta (un módulo, las fuentes de los íconos, el PDF), aquí es donde se ve, no en la tienda.
+      - name: Autoprueba del binario
+        shell: pwsh
+        run: |
+          $exe = if (Test-Path dist\Zyra\Zyra.exe) { "dist\Zyra\Zyra.exe" } else { "dist\Zyra.exe" }
+          $reporte = Join-Path $PWD "dist\autoprueba.txt"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--autoprueba", "--autoprueba-salida", $reporte) -Wait -PassThru
+          if (Test-Path $reporte) { Get-Content $reporte }
+          if ($p.ExitCode -ne 0) { throw "La autoprueba del binario falló (código $($p.ExitCode))." }
+
       - name: Construir el instalador
         if: inputs.installer
         run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\zyra.iss'

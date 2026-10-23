@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from loguru import logger
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QInputDialog,
+    QMenu,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -22,14 +23,18 @@ from zyra.config.shortcuts import (
     ACTION_CASH_IN,
     ACTION_CASH_OUT,
     ACTION_CHECKOUT,
+    ACTION_CLEAR_SEARCH,
     ACTION_COMMON_PRODUCT,
-    ACTION_CREDITS,
+    ACTION_FREE_TICKET,
     ACTION_HELP,
-    ACTION_PURCHASES,
+    ACTION_NEXT_TICKET,
+    ACTION_QUANTITY,
     ACTION_SALES_TODAY,
     ACTION_SEARCH_PRODUCT,
     BY_ACTION,
+    CART_KEYS,
     EXTRA_SHORTCUTS,
+    NAV_SHORTCUTS,
     SHORTCUTS,
     allowed_shortcuts,
     key_for,
@@ -42,12 +47,12 @@ from zyra.config.theme import (
 )
 from zyra.core.formatting import fmt_money, fmt_qty
 from zyra.data.models.cash import CASH_IN, CASH_OUT
-from zyra.services import catalog_service, sales_service
+from zyra.services import auth_service, catalog_service, sales_service
 from zyra.services.auth_service import PermissionDenied
 from zyra.services.cash_service import CashError
 from zyra.services.catalog_service import ProductRow
 from zyra.services.sales_service import Cart, SaleError
-from zyra.ui.dialogs import PaymentDialog, QuickProductDialog
+from zyra.ui.dialogs import DiscountDialog, PaymentDialog, QuickProductDialog
 from zyra.ui.helpers import (
     ALIGN_CENTER,
     ALIGN_RIGHT,
@@ -98,6 +103,10 @@ class SaleTab(QWidget):
         self.number = number
         self.cart = Cart()
         self._suggestions: list[ProductRow] = []
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(160)
+        self._search_timer.timeout.connect(lambda: self._live_search(self.txt_scan.text()))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, SPACE[3], 0, 0)
@@ -130,11 +139,11 @@ class SaleTab(QWidget):
         icon = icon_label("buscar", 22, "#676B78")
 
         self.txt_scan = ScanLineEdit(
-            "Escanea el código o escribe el nombre — Enter para agregar"
+            "Escanee el código o escriba el nombre — Enter para agregar"
         )
         self.txt_scan.scanned.connect(self._on_scanned)
         self.txt_scan.submitted.connect(self._on_typed)
-        self.txt_scan.textChanged.connect(self._live_search)
+        self.txt_scan.textChanged.connect(self._schedule_search)
         # ↑ ↓ mueven la selección de sugerencias sin sacar el foco del
         # buscador: el cajero no suelta el teclado para elegir.
         self.txt_scan.installEventFilter(self)
@@ -143,10 +152,20 @@ class SaleTab(QWidget):
         self.btn_quick.setToolTip(
             f"Dar de alta algo que no está en el sistema ({key_for(ACTION_COMMON_PRODUCT)})"
         )
-        self.btn_quick.clicked.connect(self._quick_create)
+        # Con lambda: `clicked` manda `checked=False` y, conectado directo,
+        # llegaba como `initial_name` y el diálogo tronaba con `False.upper()`.
+        self.btn_quick.clicked.connect(lambda _checked=False: self._quick_create())
+
+        # Vive aquí y no en el pie: el pie ya está lleno a 543 px de alto, y esta barra tiene el buscador que se estira.
+        self.btn_discount = IconButton("descuento", "Descuento (% o $) al renglón seleccionado o a toda la cuenta", "secondary")
+        menu = QMenu(self.btn_discount)
+        menu.addAction("Al renglón seleccionado", self._discount_line)
+        menu.addAction("A toda la cuenta", self._discount_cart)
+        self.btn_discount.setMenu(menu)
 
         row.addWidget(icon)
         row.addWidget(self.txt_scan, 1)
+        row.addWidget(self.btn_discount)
         row.addWidget(self.btn_quick)
         return card
 
@@ -163,7 +182,9 @@ class SaleTab(QWidget):
         self.tbl_suggestions.setMaximumHeight(190)
         self.tbl_suggestions.doubleClicked.connect(self._pick_suggestion)
         # Enter sobre la lista también agrega: el cajero no debe soltar el teclado.
-        QShortcut(QKeySequence(Qt.Key_Return), self.tbl_suggestions, self._pick_current)
+        for key in (Qt.Key_Return, Qt.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self.tbl_suggestions, self._pick_current)
+            shortcut.setContext(Qt.WidgetShortcut)
         layout.addWidget(self.tbl_suggestions)
 
         container.setVisible(False)
@@ -177,7 +198,7 @@ class SaleTab(QWidget):
             ["", "CÓDIGO", "PRODUCTO", "PRECIO", "CANT", "SUBTOTAL"],
             empty_icon="carrito_vacio",
             empty_title="Carrito vacío",
-            empty_hint="Escanea un producto o escribe su nombre para empezar.",
+            empty_hint="Escanee un producto o escriba su nombre para empezar.",
             stretch_column=COL_NAME,
             numeric_columns=(COL_PRICE, COL_QTY, COL_SUBTOTAL),
         )
@@ -199,15 +220,20 @@ class SaleTab(QWidget):
         row.setSpacing(SPACE[3])
 
         btn_clear = GhostButton("Vaciar ticket", "borrar")
+        btn_clear.setToolTip(f"Quitar todo del ticket ({key_for(ACTION_CANCEL_SALE)})")
         btn_clear.clicked.connect(self._clear_cart)
         btn_remove = GhostButton("Quitar renglón", "quitar")
+        btn_remove.setToolTip("Quitar el renglón seleccionado (Supr con el buscador vacío)")
         btn_remove.clicked.connect(self._remove_selected)
 
         self.lbl_items = label("0 artículos", role="caption")
+        self.lbl_discount = label("", role="caption")
+        self.lbl_discount.setVisible(False)
 
         totals = QVBoxLayout()
         totals.setSpacing(0)
         totals.addWidget(label("TOTAL", role="overline"))
+        totals.addWidget(self.lbl_discount)
         self.lbl_total = label(fmt_money(0), role="total")
         totals.addWidget(self.lbl_total)
 
@@ -227,16 +253,46 @@ class SaleTab(QWidget):
     # ── Entrada ──────────────────────────────────────────────────────────
 
     def eventFilter(self, watched, event):  # noqa: N802 - API de Qt
-        if (
-            watched is self.txt_scan
-            and event.type() == QEvent.KeyPress
-            and event.key() in (Qt.Key_Up, Qt.Key_Down)
-            and self._suggestions_box.isVisible()
-            and self._suggestions
-        ):
-            self._move_suggestion(-1 if event.key() == Qt.Key_Up else 1)
+        if watched is not self.txt_scan or event.type() != QEvent.KeyPress:
+            return super().eventFilter(watched, event)
+        key = event.key()
+        if key in (Qt.Key_Up, Qt.Key_Down) and self._suggestions_box.isVisible() and self._suggestions:
+            self._move_suggestion(-1 if key == Qt.Key_Up else 1)
             return True
+        # Como en Eleventa: con el buscador vacío, + y − cambian la cantidad y
+        # Supr quita el renglón. Con texto escrito, las teclas escriben/borran.
+        if not self.txt_scan.text() and not self.cart.is_empty():
+            if key == Qt.Key_Plus:
+                self._step_quantity(1)
+                return True
+            if key == Qt.Key_Minus:
+                self._step_quantity(-1)
+                return True
+            if key == Qt.Key_Delete:
+                self._delete_row(self._current_row())
+                return True
         return super().eventFilter(watched, event)
+
+    def _current_row(self) -> int:
+        """El renglón seleccionado, o el último agregado si no hay selección."""
+        row = self.tbl_cart.selected_row()
+        return row if row is not None and row < len(self.cart.lines) else len(self.cart.lines) - 1
+
+    def _step_quantity(self, step: int) -> None:
+        row = self._current_row()
+        line = self.cart.lines[row]
+        quantity = line.quantity + step
+        if quantity <= 0:
+            self._delete_row(row)
+            return
+        self.cart.set_quantity(row, quantity)
+        self._refresh_cart()
+        self.tbl_cart.table.selectRow(row)
+
+    def edit_current_quantity(self) -> None:
+        """Ins: pedir la cantidad del renglón actual (el "Varios" de Eleventa)."""
+        if not self.cart.is_empty():
+            self._edit_quantity(self._current_row(), COL_QTY)
 
     def _move_suggestion(self, step: int) -> None:
         current = self.tbl_suggestions.selected_row() or 0
@@ -246,7 +302,13 @@ class SaleTab(QWidget):
 
     def _on_scanned(self, code: str) -> None:
         """Vino de un lector: al carrito sin preguntar."""
+        self._search_timer.stop()
         product = catalog_service.find_by_code(code)
+        if product is None and not code.isdecimal():
+            # Un nombre conocido tecleado rápido también puede parecer lector.
+            named = catalog_service.find_for_sale(code)
+            if named is not None and named.name == code.upper():
+                product = named
         if product is None:
             # Un código escaneado que no existe es mercancía nueva: ofrecer
             # darla de alta ahí mismo en vez de dejar al cajero atorado.
@@ -256,12 +318,20 @@ class SaleTab(QWidget):
 
     def _on_typed(self, term: str) -> None:
         """Se tecleó y se dio Enter."""
+        pending = self._search_timer.isActive()
+        self._search_timer.stop()
+        exact = catalog_service.find_by_code(term)
+        if exact is not None:
+            self._add(exact)
+            return
+        if pending:
+            self._live_search(term)
         if self._suggestions:
             self._pick_current()
             return
         product = catalog_service.find_for_sale(term)
         if product is None:
-            self._offer_register_unknown(term, is_code=False)
+            self._offer_register_unknown(term, is_code=term.isdecimal())
             return
         self._add(product)
 
@@ -274,7 +344,19 @@ class SaleTab(QWidget):
         if not confirm(self, "Producto no registrado", message):
             self.txt_scan.reset()
             return
-        self._quick_create(initial_name="" if is_code else term)
+        if is_code:
+            self._quick_create(barcode=term)
+        else:
+            self._quick_create(initial_name=term)
+
+    def _schedule_search(self, text: str) -> None:
+        """Espera una pausa al teclear; un escaneo no consulta cada prefijo."""
+        self._search_timer.stop()
+        self._suggestions = []
+        self._suggestions_box.setVisible(False)
+        self._splitter.setSizes([0, 600])
+        if len(text.strip()) >= 2:
+            self._search_timer.start()
 
     def _live_search(self, text: str) -> None:
         self._suggestions = catalog_service.search_products(text.strip())
@@ -310,16 +392,21 @@ class SaleTab(QWidget):
         if 0 <= row < len(self._suggestions):
             self._add(self._suggestions[row])
 
-    def _quick_create(self, initial_name: str = "") -> None:
-        dialog = QuickProductDialog(initial_name=initial_name, parent=self)
+    def _quick_create(self, initial_name: str = "", barcode: str = "") -> None:
         try:
+            auth_service.require("alta_rapida_producto")
+            dialog = QuickProductDialog(initial_name=initial_name, barcode=barcode, parent=self)
             if dialog.exec() != QDialog.DialogCode.Accepted or dialog.created is None:
                 self.txt_scan.reset()
                 return
         except PermissionDenied as exc:
             warn(self, "Sin permiso", str(exc))
             return
-        self._add(dialog.created)
+        finally:
+            self.focus_input()
+        # Si el producto común se capturó a granel con menos de una unidad,
+        # añadir 1 vendería más de lo que se acaba de registrar.
+        self._add(dialog.created, quantity=min(1.0, dialog.created.stock))
 
     # ── Carrito ──────────────────────────────────────────────────────────
 
@@ -329,7 +416,7 @@ class SaleTab(QWidget):
                 self,
                 "Sin existencia",
                 f"{product.name} aparece agotado en el sistema.\n\n"
-                "¿Lo vendes de todos modos?",
+                "¿Desea venderlo de todos modos?",
             ):
                 self.txt_scan.reset()
                 return
@@ -338,6 +425,7 @@ class SaleTab(QWidget):
         self._splitter.setSizes([0, 600])
         self.txt_scan.reset()
         self._refresh_cart()
+        self.focus_input()
 
     def _edit_quantity(self, row: int, column: int) -> None:
         if column != COL_QTY or row >= len(self.cart.lines):
@@ -349,12 +437,36 @@ class SaleTab(QWidget):
         if accepted:
             self.cart.set_quantity(row, quantity)
             self._refresh_cart()
+        self.focus_input()
+
+    def _discount_line(self) -> None:
+        row = self.tbl_cart.selected_row()
+        if row is None or row >= len(self.cart.lines):
+            inform(self, "Descuento", "Seleccione primero el renglón al que se aplicará el descuento.")
+            self.focus_input()
+            return
+        line = self.cart.lines[row]
+        dialog = DiscountDialog(f"Descuento — {line.name}", line.gross, line.discount, self)
+        if dialog.exec():
+            self.cart.set_line_discount(row, None if dialog.removed else dialog.discount)
+            self._refresh_cart()
+        self.focus_input()
+
+    def _discount_cart(self) -> None:
+        if self.cart.is_empty():
+            return
+        dialog = DiscountDialog("Descuento a la cuenta", self.cart.subtotal, self.cart.discount, self)
+        if dialog.exec():
+            self.cart.set_discount(None if dialog.removed else dialog.discount)
+            self._refresh_cart()
+        self.focus_input()
 
     def _remove_selected(self) -> None:
         row = self.tbl_cart.selected_row()
         if row is not None:
             self.cart.remove(row)
             self._refresh_cart()
+        self.focus_input()
 
     def _clear_cart(self) -> None:
         if self.cart.is_empty():
@@ -362,6 +474,7 @@ class SaleTab(QWidget):
         if confirm(self, "Limpiar carrito", "¿Vaciar este ticket?", dangerous=True):
             self.cart.clear()
             self._refresh_cart()
+        self.focus_input()
 
     def _refresh_cart(self) -> None:
         lines = self.cart.lines
@@ -375,7 +488,10 @@ class SaleTab(QWidget):
             self.tbl_cart.setCellWidget(row, COL_DELETE, centered(button))
 
             self.tbl_cart.setItem(row, COL_CODE, cell(line.barcode))
-            self.tbl_cart.setItem(row, COL_NAME, cell(line.name))
+            self.tbl_cart.setItem(
+                row, COL_NAME,
+                cell(f"{line.name}  (−{line.discount.label})" if line.discount else line.name),
+            )
             self.tbl_cart.setItem(row, COL_PRICE, money_cell(line.price))
             self.tbl_cart.setItem(
                 row,
@@ -390,6 +506,9 @@ class SaleTab(QWidget):
         count = self.cart.item_count
         self.lbl_items.setText(f"{fmt_qty(count)} artículo{'s' if count != 1 else ''}")
         self.lbl_total.setText(fmt_money(self.cart.total))
+        saved = self.cart.total_discount
+        self.lbl_discount.setVisible(saved > 0)
+        self.lbl_discount.setText(f"Descuento −{fmt_money(saved)}")
         self.btn_pay.setEnabled(not self.cart.is_empty())
         self.cart_changed.emit(not self.cart.is_empty())
 
@@ -400,8 +519,17 @@ class SaleTab(QWidget):
     # ── Cobro ────────────────────────────────────────────────────────────
 
     def checkout(self) -> None:
+        try:
+            auth_service.require("vender")
+            self._checkout()
+        except PermissionDenied as exc:
+            warn(self, "Sin permiso", str(exc))
+        finally:
+            self.focus_input()
+
+    def _checkout(self) -> None:
         if self.cart.is_empty():
-            inform(self, "Carrito vacío", "Agrega artículos antes de cobrar.")
+            inform(self, "Carrito vacío", "Agregue artículos antes de cobrar.")
             return
 
         dialog = PaymentDialog(self.cart.total, self)
@@ -409,36 +537,42 @@ class SaleTab(QWidget):
             return
         method, paid, customer = dialog.get_values()
 
-        try:
-            result = sales_service.checkout(
-                self.cart, method, paid, customer, register=self.number
-            )
-        except CashError as exc:
-            # Sin caja abierta no se puede cobrar. En vez de dejar al cajero
-            # atorado con un error, se le ofrece abrirla y se reintenta.
-            if not confirm(self, "La caja está cerrada", f"{exc}\n\n¿Abrirla ahora?"):
+        for attempt in range(2):
+            try:
+                result = sales_service.checkout(
+                    self.cart, method, paid, customer, register=self.number
+                )
+                break
+            except CashError as exc:
+                if attempt:
+                    warn(self, "No se pudo cobrar", str(exc))
+                    return
+                # Abrir caja y reintentar con el mismo método, monto y cliente.
+                if not confirm(self, "La caja está cerrada", f"{exc}\n\n¿Abrirla ahora?"):
+                    return
+                opener = getattr(self.window(), "cash", None)
+                if opener is None or not opener.open_register():
+                    return
+            except (SaleError, PermissionDenied) as exc:
+                warn(self, "No se pudo cobrar", str(exc))
                 return
-            opener = getattr(self.window(), "cash", None)
-            abierta = opener.open_register() if opener is not None else False
-            if not abierta:
+            except Exception as exc:
+                logger.exception("Error registrando la venta")
+                error(self, "Error", str(exc))
                 return
-            self.checkout()
-            return
-        except (SaleError, PermissionDenied) as exc:
-            warn(self, "No se pudo cobrar", str(exc))
-            return
-        except Exception as exc:
-            logger.exception("Error registrando la venta")
-            error(self, "Error", str(exc))
-            return
 
-        message = f"Total: {fmt_money(result.total)}\n"
+        if result.method == "fiado":
+            title = "Fiado registrado"
+            message = f"Cliente: {customer}\nDeuda nueva: {fmt_money(result.total)}"
+        else:
+            title = "Cobro exitoso"
+            message = f"Total: {fmt_money(result.total)}\n"
         if result.method == "efectivo":
             message += (
                 f"Pagó: {fmt_money(result.paid)}\n"
                 f"CAMBIO: {fmt_money(result.change)}"
             )
-        inform(self, "Cobro exitoso", message)
+        inform(self, title, message)
 
         self.cart.clear()
         self._refresh_cart()
@@ -504,7 +638,7 @@ class POSView(BaseView):
     def _install_shortcuts(self) -> None:
         """Cablea las teclas contra el mapa de `config/shortcuts.py`.
 
-        Ni una tecla escrita a mano aquí: cambiar F4 por F6 es tocar el mapa,
+        Ni una tecla escrita a mano aquí: cambiar F7 por F8 es tocar el mapa,
         no buscar literales por las vistas.
         """
         for shortcut in SHORTCUTS + EXTRA_SHORTCUTS:
@@ -516,14 +650,15 @@ class POSView(BaseView):
 
     def _run_action(self, action: str) -> None:
         """Ejecuta la acción de un atajo, si el rol la tiene permitida."""
-        from zyra.services import auth_service
-
+        if not auth_service.can("vender"):
+            warn(self, "Sin permiso", "Inicia sesión para usar el punto de venta.")
+            return
         shortcut = BY_ACTION.get(action)
         if shortcut and shortcut.permission and not auth_service.can(shortcut.permission):
             warn(
                 self,
                 "Sin permiso",
-                f"Tu rol no puede usar {shortcut.key} ({shortcut.label}).",
+                f"Su rol no puede usar {shortcut.key} ({shortcut.label}).",
             )
             return
 
@@ -535,7 +670,7 @@ class POSView(BaseView):
             inform(
                 self,
                 "Todavía no disponible",
-                f"{shortcut.label if shortcut else action} aún no está listo.",
+                f"{shortcut.label if shortcut else action} aún no está disponible.",
             )
             return
         handler()
@@ -551,13 +686,12 @@ class POSView(BaseView):
             ACTION_CASH_CUT: lambda: self._cash_action("close_register"),
             ACTION_CASH_OUT: lambda: self._cash_action("register_movement", CASH_OUT),
             ACTION_CASH_IN: lambda: self._cash_action("register_movement", CASH_IN),
-            ACTION_CREDITS: lambda: self._go_to("Créditos"),
-            ACTION_PURCHASES: lambda: self._go_to("Inventario"),
             ACTION_SALES_TODAY: self._show_day_sales,
             ACTION_CALCULATOR: self._show_calculator,
-            # Estaba declarado en el mapa pero sin implementar: Esc abría un
-            # aviso de "todavía no disponible" en vez de limpiar.
-            "limpiar_busqueda": self._clear_search,
+            ACTION_CLEAR_SEARCH: self._clear_search,
+            ACTION_QUANTITY: lambda: self._current() and self._current().edit_current_quantity(),
+            ACTION_NEXT_TICKET: self._next_ticket,
+            ACTION_FREE_TICKET: self._free_ticket,
         }
         for index in range(CART_COUNT):
             handlers[f"ticket_{index + 1}"] = (
@@ -572,15 +706,23 @@ class POSView(BaseView):
             return
         getattr(view, method)(*args)
 
-    def _go_to(self, section: str) -> None:
-        """Navega a otra sección por su nombre del sidebar."""
-        from zyra.ui.sidebar import NAV_ITEMS
+    def _next_ticket(self) -> None:
+        """F5, como en Eleventa: pasar al siguiente ticket (da la vuelta)."""
+        self.tabs.setCurrentIndex((self.tabs.currentIndex() + 1) % CART_COUNT)
 
-        window = self.window()
-        for index, item in enumerate(NAV_ITEMS):
-            if item.label == section and hasattr(window, "navigate"):
-                window.navigate(index)
+    def _free_ticket(self) -> None:
+        """F6: dejar este ticket como está y atender a otro cliente.
+
+        En Eleventa se "deja pendiente" con un nombre; aquí los cuatro tickets
+        ya están a la vista, así que basta con saltar al primero vacío.
+        """
+        current = self.tabs.currentIndex()
+        for offset in range(1, CART_COUNT + 1):
+            index = (current + offset) % CART_COUNT
+            if self.sale_tabs[index].cart.is_empty():
+                self.tabs.setCurrentIndex(index)
                 return
+        warn(self, "Sin tickets libres", "Los cuatro tickets tienen artículos. Cobra o vacía uno primero.")
 
     def _show_day_sales(self) -> None:
         from zyra.ui.dialogs import DaySalesDialog
@@ -615,10 +757,13 @@ class POSView(BaseView):
     def _show_help(self) -> None:
         from zyra.services import auth_service
 
-        lineas = [
-            f"{s.key:<5} {s.label} — {s.hint}"
-            for s in allowed_shortcuts(auth_service.can)
-        ]
+        lineas = ["EN LA VENTA"]
+        lineas += [f"{s.key}  ·  {s.label} — {s.hint}" for s in allowed_shortcuts(auth_service.can, include_hidden=True)]
+        lineas += ["", "CON EL BUSCADOR VACÍO"]
+        lineas += [f"{key}  ·  {hint}" for key, hint in CART_KEYS]
+        lineas += ["", "SECCIONES (en toda la app)"]
+        lineas += [f"{key}  ·  {section}" for key, section in NAV_SHORTCUTS]
+        lineas += ["Ctrl+1 … Ctrl+9  ·  Cada sección de la barra lateral"]
         inform(self, "Atajos de teclado", "\n".join(lineas))
 
     def _mark_busy(self, index: int, busy: bool) -> None:
@@ -642,8 +787,9 @@ class POSView(BaseView):
         )
 
     def _tab_prefix(self, index: int) -> str:
-        compact = self.breakpoint.name == "compacto"
-        return f"{index + 1}" if compact else f"Cliente {index + 1}"
+        # Por el ancho real del POS, no por el de la ventana: con la barra
+        # lateral abierta, en un monitor de 1280 salían "1 2 3 4" pelones.
+        return f"{index + 1}" if self.width() < 900 else f"Cliente {index + 1}"
 
     def _on_tab_changed(self, index: int) -> None:
         if 0 <= index < len(self.sale_tabs):
@@ -664,9 +810,18 @@ class POSView(BaseView):
             tab._quick_create()
 
     def refresh(self) -> None:
+        self.shortcut_bar.refresh()
+        for ticket in self.sale_tabs:
+            ticket.btn_quick.setVisible(auth_service.can("alta_rapida_producto"))
         tab = self._current()
         if tab is not None:
             tab.focus_input()
+            if tab.txt_scan.text():
+                tab._schedule_search(tab.txt_scan.text())
+
+    def on_leave(self) -> None:
+        for ticket in self.sale_tabs:
+            ticket._search_timer.stop()
 
     def on_breakpoint_changed(
         self, breakpoint: Breakpoint, previous: Breakpoint | None

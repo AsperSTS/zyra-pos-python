@@ -39,7 +39,7 @@ def darken(hex_color: str, amount: int = 15) -> str:
 
 
 def bold_font(size: int = 10) -> QFont:
-    return QFont(FONT_FAMILY, size, QFont.Bold)
+    return QFont(FONT_FAMILY, size, QFont.DemiBold)
 
 
 def cell(
@@ -57,8 +57,7 @@ def cell(
         item.setFont(bold_font())
     if align is not None:
         item.setTextAlignment(align)
-    if tooltip:
-        item.setToolTip(tooltip)
+    item.setToolTip(tooltip or str(text))
     return item
 
 
@@ -90,9 +89,17 @@ def centered(*widgets: QWidget, spacing: int = 4, align_left: bool = False) -> Q
     return holder
 
 
+#: Roles de texto de explicación: siempre con salto de línea. Sin él, un
+#: subtítulo largo ensanchaba la ventana o se salía por la derecha ("Para un
+#: fiado normal usa 'Anotar fiad"), y pasó en media docena de diálogos.
+WRAPPING_ROLES = frozenset({"subtitle", "caption"})
+
+
 def label(text: str, role: str = "", tone: str = "") -> QLabel:
     """QLabel con las propiedades que lee el QSS global."""
     widget = QLabel(text)
+    if role in WRAPPING_ROLES:
+        widget.setWordWrap(True)
     if role:
         widget.setProperty("role", role)
     if tone:
@@ -122,7 +129,7 @@ def clear_layout(layout) -> None:
         item = layout.takeAt(0)
         widget = item.widget()
         if widget is not None:
-            widget.setParent(None)
+            widget.hide()
             widget.deleteLater()
         elif item.layout() is not None:
             clear_layout(item.layout())
@@ -165,4 +172,4 @@ def error(parent: QWidget, title: str, text: str) -> None:
 def title_label_qss(size: int = 26) -> str:
     from zyra.config.theme import COLOR_PRIMARY
 
-    return f"color:{COLOR_PRIMARY}; font-size:{size}px; font-weight:800;"
+    return f"color:{COLOR_PRIMARY}; font-size:{size}px; font-weight:600;"

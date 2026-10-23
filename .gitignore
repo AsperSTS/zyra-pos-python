@@ -78,3 +78,8 @@ Desktop.ini
 !.vscode/settings.json
 !.vscode/launch.json
 !.vscode/extensions.json
+
+# Entornos de práctica independientes del negocio
+.zyra-demo-anio/
+.zyra-demo/
+.zyra-dev/

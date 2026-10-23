@@ -150,9 +150,23 @@ def test_no_se_restaura_un_formato_mas_nuevo(catalog, negocio):
     assert "más nuevo" in motivo
 
 
+def _entrar_como_dueno() -> None:
+    from zyra.data.database import session_scope
+    from zyra.data.models import User
+    from zyra.data.models.users import ROLE_OWNER
+
+    with session_scope() as db:
+        dueno = User(name="DUENA", role=ROLE_OWNER)
+        dueno.set_pin("5829")
+        db.add(dueno)
+    auth_service.logout()
+    auth_service.login("DUENA", "5829")
+
+
 def test_restaurar_deja_un_respaldo_de_seguridad(catalog, negocio):
     """Restaurar el archivo equivocado es un error de un clic."""
     respaldo = backup_service.create_backup(destination=negocio / "r")
+    _entrar_como_dueno()
     antes = len(backup_service.list_backups())
 
     backup_service.restore_backup(respaldo)
@@ -197,3 +211,23 @@ def test_estadisticas_reportan_una_base_sana(catalog):
 
     assert stats["sana"] is True
     assert stats["filas"]["products"] == 2
+
+
+def test_un_administrador_no_puede_restaurar(catalog, negocio):
+    """Restaurar reemplaza todo el negocio: es decisión del dueño."""
+    from zyra.services.auth_service import PermissionDenied
+
+    respaldo = backup_service.create_backup(destination=negocio / "r")
+
+    with pytest.raises(PermissionDenied):
+        backup_service.restore_backup(respaldo)
+
+
+def test_sin_sesion_no_se_restaura_sobre_un_negocio_con_usuarios(catalog, negocio):
+    from zyra.services.auth_service import PermissionDenied
+
+    respaldo = backup_service.create_backup(destination=negocio / "r")
+    auth_service.logout()
+
+    with pytest.raises(PermissionDenied):
+        backup_service.restore_backup(respaldo)

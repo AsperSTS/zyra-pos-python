@@ -8,7 +8,7 @@
 ; caso de "instalar sobre una versión anterior sin perder la base de datos".
 
 #define AppName        "Zyra"
-#define AppVersion     "2.0.0"
+#define AppVersion     "2.1.0"
 #define AppPublisher   "Zyra POS"
 #define AppExeName     "Zyra.exe"
 #define AppId          "{{8F3C1A64-2E7B-4D19-9A55-7C0E4B21D8A3}"
@@ -81,6 +81,9 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: startupicon
+; Revisa que todo funcione en ESTA computadora (vender, devolver, respaldar, importar, ventanas) sin tocar los datos del
+; negocio, y avisa el resultado en pantalla. Útil en la primera sesión por AnyDesk.
+Name: "{group}\{#AppName} — Autoprueba"; Filename: "{app}\{#AppExeName}"; Parameters: "--autoprueba --autoprueba-aviso"
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \

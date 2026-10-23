@@ -7,12 +7,14 @@ Un fiado y un crédito a plazos son lo mismo con distinto plazo; ver
 from __future__ import annotations
 
 import datetime as _dt
+import math
 from dataclasses import dataclass, field
 
 from loguru import logger
 from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 
+from zyra.core.money import diff_pesos, from_cents, split_pesos, sum_pesos, to_cents
 from zyra.core.serialization import Serializable
 from zyra.core.text import clean
 from zyra.data.database import session_scope
@@ -45,7 +47,7 @@ class InstallmentRow(Serializable):
 
     @property
     def pending(self) -> float:
-        return max(0.0, self.amount - self.paid_amount)
+        return max(0.0, diff_pesos(self.amount, self.paid_amount))
 
     @property
     def is_paid(self) -> bool:
@@ -84,7 +86,7 @@ class LoanRow(Serializable):
 
     @property
     def pending(self) -> float:
-        return self.amount - self.amount_paid
+        return diff_pesos(self.amount, self.amount_paid)
 
     @property
     def days_old(self) -> int:
@@ -274,6 +276,7 @@ def create_loan(
     customer_name: str, amount: float, phone: str = "", notes: str = ""
 ) -> int:
     """Fiado de toda la vida: abona cuando puede, sin calendario."""
+    auth_service.require("crear_fiado")
     return _create(
         customer_name=customer_name,
         amount=amount,
@@ -309,15 +312,15 @@ def create_credit(
         raise LoanError("Máximo 60 pagos.")
     if frequency not in FREQUENCY_LABELS:
         raise LoanError(f"Frecuencia desconocida: {frequency}")
-    if down_payment < 0:
+    if not math.isfinite(total_amount) or not math.isfinite(down_payment) or down_payment < 0:
         raise LoanError("El enganche no puede ser negativo.")
-    if down_payment >= total_amount:
+    if to_cents(down_payment) >= to_cents(total_amount):
         raise LoanError(
             "El enganche cubre el total: no hace falta crédito, es una venta "
             "de contado."
         )
 
-    financed = round(total_amount - down_payment, 2)
+    financed = diff_pesos(total_amount, down_payment)
     return _create(
         customer_name=customer_name,
         amount=financed,
@@ -349,10 +352,10 @@ def _create(
     customer_name = customer_name.strip()
     if not customer_name:
         raise LoanError("El nombre del cliente es obligatorio.")
-    if amount <= 0:
+    if not math.isfinite(amount) or amount <= 0:
         raise LoanError("El monto debe ser mayor a cero.")
 
-    with session_scope() as session:
+    with session_scope(write=True) as session:
         customer = (
             session.query(Customer).filter(Customer.name == customer_name).first()
         )
@@ -381,6 +384,8 @@ def _create(
 
         if term_type == TERM_FIXED:
             _build_schedule(session, loan, first_due_date)
+        if down_payment > 0:
+            _cash_receipt(session, down_payment, f"Enganche del crédito #{loan.id}")
 
         loan_id = loan.id
         label = (
@@ -399,14 +404,12 @@ def _build_schedule(session, loan: Loan, first_due_date: _dt.date | None) -> Non
     """
     start = first_due_date or _dt.date.today()
     count = loan.installment_count
-    base = round(loan.amount / count, 2)
+    amounts = split_pesos(loan.amount, count)  # en centavos exactos; el último pago absorbe el residuo
 
     for number in range(1, count + 1):
         # El primer pago vence en `start`; los demás, un período después.
         due = add_period(start, loan.frequency, number - 1)
-        amount = base
-        if number == count:
-            amount = round(loan.amount - base * (count - 1), 2)
+        amount = amounts[number - 1]
         session.add(
             LoanInstallment(
                 loan_id=loan.id,
@@ -422,6 +425,16 @@ def _build_schedule(session, loan: Loan, first_due_date: _dt.date | None) -> Non
 # ── Abonos ───────────────────────────────────────────────────────────────
 
 
+def _cash_receipt(db, amount: float, reason: str) -> None:
+    from zyra.data.models.cash import CASH_IN
+    from zyra.services import cash_service
+
+    try:
+        cash_service._record_operation_movement(db, amount, CASH_IN, reason)
+    except cash_service.CashError as exc:
+        raise LoanError(str(exc)) from exc
+
+
 def register_payment(loan_id: int, amount: float, notes: str = "") -> LoanRow:
     """Abona y liquida automáticamente si el saldo llega a cero.
 
@@ -432,12 +445,13 @@ def register_payment(loan_id: int, amount: float, notes: str = "") -> LoanRow:
     """
     auth_service.require("cobrar_fiado")
 
-    if amount <= 0:
+    if not math.isfinite(amount) or to_cents(amount) <= 0:
         raise LoanError("El abono debe ser mayor a cero.")
+    amount = from_cents(to_cents(amount))  # centavos enteros: lo que se abona es lo que se guarda
 
     session_user = auth_service.current()
 
-    with session_scope() as session:
+    with session_scope(write=True) as session:
         loan = (
             session.query(Loan)
             .options(selectinload(Loan.installments))
@@ -447,13 +461,13 @@ def register_payment(loan_id: int, amount: float, notes: str = "") -> LoanRow:
         if loan is None:
             raise LoanError("El crédito ya no existe.")
 
-        pending = (loan.amount or 0.0) - (loan.amount_paid or 0.0)
-        if amount > pending + 0.001:
+        pending = diff_pesos(loan.amount or 0.0, loan.amount_paid or 0.0)
+        if to_cents(amount) > to_cents(pending):
             raise LoanError(
                 f"El abono ({amount:.2f}) excede el saldo pendiente ({pending:.2f})."
             )
 
-        loan.amount_paid = (loan.amount_paid or 0.0) + amount
+        loan.amount_paid = sum_pesos(loan.amount_paid or 0.0, amount)
         session.add(
             LoanPayment(
                 loan_id=loan.id,
@@ -467,11 +481,12 @@ def register_payment(loan_id: int, amount: float, notes: str = "") -> LoanRow:
         if loan.is_fixed_term:
             _apply_to_installments(loan, amount)
 
-        if abs(loan.amount - loan.amount_paid) < 0.01:
+        if to_cents(loan.amount) == to_cents(loan.amount_paid):  # exacto: un centavo que falta sigue siendo deuda
             loan.is_paid = True
             loan.date_paid = _dt.datetime.now()
             loan.next_due_date = None
 
+        _cash_receipt(session, amount, f"Abono al crédito #{loan.id}")
         row = _to_row(loan, with_installments=True)
 
     logger.info(f"Abono de {amount:.2f} al crédito #{loan_id}")
@@ -482,14 +497,14 @@ def _apply_to_installments(loan: Loan, amount: float) -> None:
     """Reparte el abono sobre el calendario, del pago más viejo al más nuevo."""
     remaining = amount
     for installment in sorted(loan.installments, key=lambda i: i.number):
-        if remaining <= 0:
+        if to_cents(remaining) <= 0:
             break
         if installment.is_paid:
             continue
         applied = min(remaining, installment.pending)
-        installment.paid_amount = (installment.paid_amount or 0.0) + applied
+        installment.paid_amount = sum_pesos(installment.paid_amount or 0.0, applied)
         installment.refresh_status()
-        remaining -= applied
+        remaining = diff_pesos(remaining, applied)
 
     _refresh_next_due(loan)
 
@@ -507,7 +522,7 @@ def mark_paid(loan_id: int) -> None:
     auth_service.require("cobrar_fiado")
     session_user = auth_service.current()
 
-    with session_scope() as session:
+    with session_scope(write=True) as session:
         loan = (
             session.query(Loan)
             .options(selectinload(Loan.installments))
@@ -517,8 +532,8 @@ def mark_paid(loan_id: int) -> None:
         if loan is None:
             raise LoanError("El crédito ya no existe.")
 
-        remaining = (loan.amount or 0.0) - (loan.amount_paid or 0.0)
-        if remaining > 0:
+        remaining = diff_pesos(loan.amount or 0.0, loan.amount_paid or 0.0)
+        if to_cents(remaining) > 0:
             session.add(
                 LoanPayment(
                     loan_id=loan.id,
@@ -530,6 +545,7 @@ def mark_paid(loan_id: int) -> None:
             )
             if loan.is_fixed_term:
                 _apply_to_installments(loan, remaining)
+            _cash_receipt(session, remaining, f"Liquidación del crédito #{loan.id}")
 
         loan.amount_paid = loan.amount
         loan.is_paid = True
@@ -565,8 +581,8 @@ def summary(days_ahead: int = 7) -> CreditSummary:
     ]
 
     return CreditSummary(
-        total_pending=sum(loan.pending for loan in pending),
-        overdue_amount=sum(loan.pending for loan in overdue),
+        total_pending=sum_pesos(*(loan.pending for loan in pending)),
+        overdue_amount=sum_pesos(*(loan.pending for loan in overdue)),
         overdue_count=len(overdue),
         due_soon_count=len(due_soon),
         active_count=len(pending),
@@ -598,21 +614,17 @@ def preview_schedule(
     if installment_count < 1:
         return []
 
-    financed = round(total_amount - down_payment, 2)
-    if financed <= 0:
+    financed = diff_pesos(total_amount, down_payment)
+    if to_cents(financed) <= 0:
         return []
 
     start = first_due_date or _dt.date.today()
-    base = round(financed / installment_count, 2)
+    amounts = split_pesos(financed, installment_count)
 
     rows = []
     for number in range(1, installment_count + 1):
         due = add_period(start, frequency, number - 1)
-        amount = (
-            round(financed - base * (installment_count - 1), 2)
-            if number == installment_count
-            else base
-        )
+        amount = amounts[number - 1]
         rows.append(
             InstallmentRow(
                 id=0,

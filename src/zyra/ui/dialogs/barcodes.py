@@ -31,7 +31,7 @@ class BarcodesDialog(QDialog):
         self.product = product
         self.changed = False
         self.setWindowTitle(f"Códigos — {product.name}")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(620)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
@@ -54,11 +54,12 @@ class BarcodesDialog(QDialog):
 
         row = QHBoxLayout()
         row.setSpacing(SPACE[2])
-        self.inp_code = ScanLineEdit("Escanea o escribe el código nuevo")
+        self.inp_code = ScanLineEdit("Escanee el código nuevo")
         self.inp_code.scanned.connect(lambda _c: self._add())
         self.inp_code.submitted.connect(lambda _c: self._add())
-        self.inp_label = FormInput("Nota (opcional): SERIE 2025")
-        self.inp_label.setMaximumWidth(220)
+        self.inp_label = FormInput("Nota (opcional)")
+        self.inp_label.setToolTip("Para distinguirlo, por ejemplo: SERIE 2025")
+        self.inp_label.setFixedWidth(170)
         btn_add = PrimaryButton("Agregar", "agregar")
         btn_add.clicked.connect(self._add)
         row.addWidget(self.inp_code, 2)

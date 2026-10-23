@@ -1,10 +1,10 @@
 """Barra de atajos del POS.
 
-La franja de abajo con `F4 Producto común · F12 Cobrar`. Existe porque un
+La franja de abajo con `F10 Buscar · Ctrl+P Producto común`. Existe porque un
 cajero nuevo no se aprende doce teclas de memoria, y tenerlas a la vista es la
 diferencia entre usarlas y no usarlas nunca.
 
-Se esconden las que el rol no puede usar: enseñarle "F9 Compras" a un cajero
+Se esconden las que el rol no puede usar: enseñarle "F7 Entrada" a un cajero
 que no puede registrar mercancía sólo genera intentos fallidos.
 
 F12 no sale aquí: ya está escrito en el botón grande de COBRAR, justo arriba.
@@ -56,12 +56,12 @@ class ShortcutChip(QWidget):
         key.setMinimumWidth(30)
         key.setStyleSheet(
             f"background:{INK}; color:#FFFFFF;"
-            f" border-radius:6px; padding:2px 6px; font-size:{TEXT_CAPTION}px; font-weight:800;"
+            f" border-radius:6px; padding:2px 6px; font-size:{TEXT_CAPTION}px; font-weight:600;"
         )
         text = QLabel(shortcut.label)
         text.setStyleSheet(
             f"color:{NEUTRAL_600}; font-size:{TEXT_CAPTION}px;"
-            " font-weight:600; background:transparent;"
+            " background:transparent;"
         )
         layout.addWidget(key)
         layout.addWidget(text)
@@ -91,22 +91,26 @@ class ShortcutBar(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._flow = FlowLayout(self, margin=0, spacing=6)
         self._flow.setContentsMargins(SPACE[1], SPACE[2], SPACE[1], 0)
+        self._built_for: tuple | None = None
         self.refresh()
 
     def refresh(self) -> None:
         """Reconstruye según los permisos del usuario actual."""
         from zyra.services import auth_service
 
+        shortcuts = [s for s in allowed_shortcuts(auth_service.can) if s.action != ACTION_CHECKOUT]  # COBRAR ya tiene su botón
+        signature = tuple((s.action, s.key) for s in shortcuts)
+        if signature == self._built_for:
+            return  # mismos atajos: reconstruir las fichas cada vez que se entraba a la caja costaba ~100 ms
+        self._built_for = signature
         while self._flow.count():
             item = self._flow.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                widget.setParent(None)
+                widget.hide()
                 widget.deleteLater()
 
-        for shortcut in allowed_shortcuts(auth_service.can):
-            if shortcut.action == ACTION_CHECKOUT:
-                continue  # ya está en el botón de COBRAR
+        for shortcut in shortcuts:
             chip = ShortcutChip(shortcut)
             chip.activated.connect(self.activated.emit)
             self._flow.addWidget(chip)

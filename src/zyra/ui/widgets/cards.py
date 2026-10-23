@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -38,6 +40,77 @@ from zyra.config.theme import (
 from zyra.core.formatting import fmt_delta
 from zyra.ui.helpers import shadow
 from zyra.ui.icons import pixmap
+
+
+class _FittedNumber(QLabel):
+    """Cifra grande que se achica sola para no salirse de su tarjeta.
+
+    En una pantalla de 1280 px las tarjetas miden ~210 px y `$108,788.50`
+    con 26 px no cabe: se veía cortada a media cifra. En vez de recortar el
+    número (que sería mentir), baja el tamaño de letra hasta que entra.
+    """
+
+    MAX_PX = 26
+    MIN_PX = 15
+
+    def __init__(self, text: str = "", color: str = INK, parent=None):
+        super().__init__(text, parent)
+        self._color = color
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumHeight(self.MAX_PX + 4)
+        self._apply(self.MAX_PX)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - API de Qt
+        super().setText(text)
+        self._fit()
+
+    def resizeEvent(self, event):  # noqa: N802 - API de Qt
+        super().resizeEvent(event)
+        self._fit()
+
+    def _apply(self, pixels: int) -> None:
+        # Por hoja de estilos, no por `setFont`: la hoja global gana sobre la
+        # fuente puesta en código, y la cifra se quedaba en 26 px.
+        self.setStyleSheet(f"font-size:{pixels}px; font-weight:600; color:{self._color};")
+
+    def _fit(self) -> None:
+        available = self.width()
+        if available <= 0 or not self.text():
+            return
+        font = QFont(self.font())
+        elegido = self.MIN_PX
+        for size in range(self.MAX_PX, self.MIN_PX - 1, -1):
+            font.setPixelSize(size)
+            if QFontMetrics(font).horizontalAdvance(self.text()) <= available:
+                elegido = size
+                break
+        self._apply(elegido)
+
+
+class ElidedLabel(QLabel):
+    """Texto de una línea que termina en "…" cuando no cabe."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._full = text
+        self.setToolTip(text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - API de Qt
+        self._full = text
+        self.setToolTip(text)
+        super().setText(text)
+        self._elide()
+
+    def resizeEvent(self, event):  # noqa: N802 - API de Qt
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        if not self._full:
+            return
+        metrics = QFontMetrics(self.font())
+        super().setText(metrics.elidedText(self._full, Qt.ElideRight, max(20, self.width())))
 
 
 class Card(QFrame):
@@ -81,11 +154,13 @@ class IconBadge(QLabel):
 class SectionCard(Card):
     """Tarjeta con título, subtítulo opcional y espacio para acciones."""
 
-    def __init__(self, title: str = "", subtitle: str = "", icon: str = "", parent=None):
+    def __init__(self, title: str = "", subtitle: str = "", icon: str = "", parent=None, *, compact: bool = False):
         super().__init__(parent)
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(SPACE[5], SPACE[5], SPACE[5], SPACE[5])
-        self._layout.setSpacing(SPACE[3])
+        # `compact` para tarjetas que comparten una pantalla baja: menos aire alrededor.
+        margin, gap = (SPACE[4], SPACE[2]) if compact else (SPACE[5], SPACE[3])
+        self._layout.setContentsMargins(margin, margin, margin, margin)
+        self._layout.setSpacing(gap)
         self._header = None
         self.title_label: QLabel | None = None
 
@@ -133,7 +208,10 @@ class DeltaPill(QLabel):
         if change_pct is None:
             self.setVisible(False)
             return
-        self.setVisible(True)
+        # No mostrar una ventana independiente al construir la insignia:
+        # el layout todavía puede no haberle asignado padre.
+        if self.parentWidget() is not None:
+            self.setVisible(True)
         # `inverse`: para gastos, subir es malo.
         good = (change_pct >= 0) != inverse
         arrow = "▲" if change_pct >= 0 else "▼"
@@ -147,7 +225,7 @@ class DeltaPill(QLabel):
             background, color = (SUCCESS_BG, SUCCESS) if good else (DANGER_BG, DANGER)
         self.setStyleSheet(
             f"background:{background}; color:{color}; border-radius:10px;"
-            f" padding:2px 8px; font-size:{TEXT_CAPTION}px; font-weight:700;"
+            f" padding:2px 8px; font-size:{TEXT_CAPTION}px; font-weight:600;"
         )
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Maximum)
 
@@ -171,31 +249,51 @@ class KPICard(Card):
         tone: str = "neutral",
         inverse_trend: bool = False,
         parent=None,
+        *,
+        period: str = "",
+        description: str = "",
     ):
         super().__init__(parent, hero=hero)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.setMinimumWidth(190)
-        self.setMinimumHeight(128)
+        # 150, no 190: seis tarjetas de 190 no caben en 1040 px (Reportes a
+        # 1280). La cifra se achica y el título termina en "…" si hace falta.
+        self.setMinimumWidth(150)
+        # Cifra de 26 px + título + pie: ~110 px de contenido. Antes 128/144 px
+        # obligaban a Reportes y Dashboard a ser más altos que una laptop.
+        self.setMinimumHeight(120 if period else 112)
+        self.setAccessibleName(f"{title}: {value}")
+        self.setAccessibleDescription(description)
+        if description:
+            self.setToolTip(description)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(SPACE[5], SPACE[4], SPACE[5], SPACE[4])
-        layout.setSpacing(SPACE[2])
+        # Márgenes y separación justos: con 16/8 px la cifra, el indicador y el pie
+        # se encimaban en una tarjeta de 120 px (las mide tests/test_debug_layout).
+        layout.setContentsMargins(SPACE[5], SPACE[3], SPACE[5], SPACE[3])
+        layout.setSpacing(SPACE[1])
 
         header = QHBoxLayout()
         header.setSpacing(SPACE[2])
-        title_label = QLabel(title)
-        title_label.setStyleSheet(
-            f"font-size:13px; font-weight:600; color:{'#C9CCD3' if hero else NEUTRAL_500};"
+        self.title_label = ElidedLabel(title)
+        self.title_label.setStyleSheet(
+            f"font-size:13px; color:{'#C9CCD3' if hero else NEUTRAL_500};"
         )
-        header.addWidget(title_label, 1)
-        if icon:
+        self.title_label.setToolTip(title)
+        header.addWidget(self.title_label, 1)
+        if icon and not period:
             header.addWidget(IconBadge(icon, "dark" if hero else tone, 34))
         layout.addLayout(header)
 
-        self.value_label = QLabel(str(value))
-        self.value_label.setProperty("role", "metric")
-        color = "#FFFFFF" if hero else (accent or INK)
-        self.value_label.setStyleSheet(f"color:{color}; font-size:26px; font-weight:800;")
+        if period:
+            self.period_label = ElidedLabel(period)
+            self.period_label.setStyleSheet(
+                f"font-size:{TEXT_CAPTION}px; color:{'#C9CCD3' if hero else NEUTRAL_500};"
+            )
+            self.period_label.setAccessibleName(description or period)
+            layout.addWidget(self.period_label)
+
+        self._value_color = "#FFFFFF" if hero else (accent or INK)
+        self.value_label = _FittedNumber(str(value), self._value_color)
         layout.addWidget(self.value_label)
 
         footer = QHBoxLayout()
@@ -203,11 +301,19 @@ class KPICard(Card):
         if trend is not None:
             footer.addWidget(DeltaPill(trend, on_dark=hero, inverse=inverse_trend))
         if subtitle:
-            sub = QLabel(subtitle)
-            sub.setStyleSheet(f"font-size:{TEXT_CAPTION}px; color:{'#A9ADB6' if hero else NEUTRAL_500};")
-            footer.addWidget(sub)
-        footer.addStretch()
+            self.subtitle_label = ElidedLabel(subtitle)
+            self.subtitle_label.setStyleSheet(
+                f"font-size:{TEXT_CAPTION}px; color:{'#A9ADB6' if hero else NEUTRAL_500};"
+            )
+            self.subtitle_label.setToolTip(subtitle)
+            footer.addWidget(self.subtitle_label, 1)
+        else:
+            footer.addStretch()
         layout.addLayout(footer)
+
+    def set_value(self, value: str) -> None:
+        self.value_label.setText(str(value))
+        self.setAccessibleName(f"{self.title_label._full}: {value}")
 
 
 class StatChip(QFrame):
@@ -230,7 +336,7 @@ class StatChip(QFrame):
         text.setProperty("role", "caption")
         self.value_label = QLabel(value)
         color = {"danger": DANGER, "success": SUCCESS, "warning": WARNING}.get(tone, INK)
-        self.value_label.setStyleSheet(f"font-size:16px; font-weight:700; color:{color};")
+        self.value_label.setStyleSheet(f"font-size:16px; font-weight:600; color:{color};")
         column.addWidget(text)
         column.addWidget(self.value_label)
         layout.addLayout(column)
@@ -253,29 +359,33 @@ class EmptyState(QWidget):
     qué pasó y qué hacer.
     """
 
+    #: Debajo de esta altura se oculta el ícono grande: en una tarjeta baja, el
+    #: mensaje y la ayuda importan más, y el ícono hacía que se encimaran.
+    ICON_MIN_HEIGHT = 140
+
     def __init__(self, icon: str, title: str, hint: str = "", parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignCenter)
         layout.setSpacing(SPACE[2])
 
-        badge = QLabel()
-        badge.setAlignment(Qt.AlignCenter)
-        badge.setFixedSize(56, 56)
-        badge.setPixmap(pixmap(icon, 28, NEUTRAL_500))
-        badge.setStyleSheet(f"background:{NEUTRAL_100}; border-radius:28px;")
+        self._badge = QLabel()
+        self._badge.setAlignment(Qt.AlignCenter)
+        self._badge.setFixedSize(56, 56)
+        self._badge.setPixmap(pixmap(icon, 28, NEUTRAL_500))
+        self._badge.setStyleSheet(f"background:{NEUTRAL_100}; border-radius:28px;")
         row = QHBoxLayout()
         row.addStretch()
-        row.addWidget(badge)
+        row.addWidget(self._badge)
         row.addStretch()
         layout.addLayout(row)
 
         self.title_label = QLabel(title)
         self.title_label.setAlignment(Qt.AlignCenter)
-        self.title_label.setStyleSheet(f"font-size:15px; font-weight:700; color:{INK};")
+        self.title_label.setStyleSheet(f"font-size:15px; font-weight:600; color:{INK};")
         layout.addWidget(self.title_label)
 
-        self.hint_label = QLabel(hint)
+        self.hint_label = QLabel(hint, self)
         self.hint_label.setAlignment(Qt.AlignCenter)
         self.hint_label.setWordWrap(True)
         self.hint_label.setMaximumWidth(360)
@@ -286,6 +396,10 @@ class EmptyState(QWidget):
         hint_row.addWidget(self.hint_label)
         hint_row.addStretch()
         layout.addLayout(hint_row)
+
+    def resizeEvent(self, event):  # noqa: N802 - API de Qt
+        super().resizeEvent(event)
+        self._badge.setVisible(self.height() >= self.ICON_MIN_HEIGHT)
 
 
 class SegmentedControl(QFrame):
@@ -302,7 +416,7 @@ class SegmentedControl(QFrame):
         super().__init__(parent)
         self.setObjectName("Segmented")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(2)
 
         self._group = QButtonGroup(self)
@@ -362,7 +476,7 @@ class AlertRow(QFrame):
         column.setSpacing(2)
         heading = QLabel(title)
         heading.setWordWrap(True)
-        heading.setStyleSheet(f"font-size:14px; font-weight:700; color:{INK};")
+        heading.setStyleSheet(f"font-size:14px; font-weight:600; color:{INK};")
         column.addWidget(heading)
         if detail:
             body = QLabel(detail)
@@ -385,6 +499,24 @@ class AlertRow(QFrame):
         layout.addLayout(column, 1)
 
 
+def scroll_list(spacing: int = SPACE[2]) -> tuple[QScrollArea, QVBoxLayout]:
+    """Lista vertical con desplazamiento propio: en una pantalla baja se recorre, no se aprieta.
+
+    Devuelve el área (para añadirla a la tarjeta) y el layout donde van los renglones.
+    """
+    host = QWidget()
+    layout = QVBoxLayout(host)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(spacing)
+    scroll = QScrollArea()
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    scroll.setMinimumHeight(60)
+    scroll.setWidget(host)
+    return scroll, layout
+
+
 class ShareRow(QWidget):
     """Barra horizontal con etiqueta y porcentaje.
 
@@ -392,20 +524,21 @@ class ShareRow(QWidget):
     preciso que comparar ángulos, y las etiquetas no se enciman.
     """
 
-    def __init__(self, label: str, value_text: str, pct: float, tone: str = "dark", parent=None):
+    def __init__(self, label: str, value_text: str, pct: float | None, tone: str = "dark", parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACE[1])
 
         top = QHBoxLayout()
-        name = QLabel(label)
-        name.setStyleSheet(f"font-size:13px; font-weight:600; color:{INK};")
+        name = ElidedLabel(label)
+        name.setStyleSheet(f"font-size:13px; color:{INK};")
         top.addWidget(name, 1)
         value = QLabel(value_text)
-        value.setStyleSheet(f"font-size:13px; font-weight:700; color:{INK};")
+        value.setStyleSheet(f"font-size:13px; color:{INK};")
         top.addWidget(value)
-        pct_label = QLabel(f"{pct:.0f}%")
+        pct_label = QLabel(f"{pct:.0f}%" if pct is not None else "")
+        pct_label.setVisible(pct is not None)
         pct_label.setFixedWidth(40)
         pct_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         pct_label.setProperty("role", "caption")
@@ -414,11 +547,12 @@ class ShareRow(QWidget):
 
         bar = QProgressBar()
         bar.setRange(0, 1000)
-        bar.setValue(int(round(pct * 10)))
+        bar.setValue(int(round(pct * 10)) if pct is not None else 0)
+        bar.setVisible(pct is not None)
         bar.setTextVisible(False)
         if tone != "dark":
             bar.setProperty("tone", tone)
-        bar.setAccessibleName(f"{label}: {pct:.0f} por ciento")
+        bar.setAccessibleName(f"{label}: {pct:.0f} por ciento" if pct is not None else label)
         layout.addWidget(bar)
 
 

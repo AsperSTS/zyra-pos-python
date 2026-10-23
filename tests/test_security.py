@@ -31,7 +31,7 @@ def test_se_bloquea_tras_cinco_intentos(db):
             auth_service.login("ADMIN", "0000")
 
     # El sexto no dice "PIN incorrecto": dice que está bloqueado.
-    with pytest.raises(AccountLocked, match="Espera"):
+    with pytest.raises(AccountLocked, match="Espere"):
         auth_service.login("ADMIN", "0000")
 
 
@@ -52,7 +52,7 @@ def test_avisa_cuando_quedan_pocos_intentos(db):
         with pytest.raises(auth_service.AuthError):
             auth_service.login("ADMIN", "0000")
 
-    with pytest.raises(auth_service.AuthError, match="Te quedan 1 intentos"):
+    with pytest.raises(auth_service.AuthError, match="Quedan 1 intentos"):
         auth_service.login("ADMIN", "0000")
 
 

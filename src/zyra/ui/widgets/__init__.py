@@ -16,6 +16,7 @@ from zyra.ui.widgets.cards import (
     Badge,
     Card,
     DeltaPill,
+    ElidedLabel,
     EmptyState,
     IconBadge,
     KPICard,
@@ -24,8 +25,10 @@ from zyra.ui.widgets.cards import (
     ShareRow,
     StatChip,
     icon_label,
+    scroll_list,
 )
 from zyra.ui.widgets.charts import MplCanvas
+from zyra.ui.widgets.delegates import DRAW_ROLE, ActionsDelegate, BadgeDelegate, RowAction
 from zyra.ui.widgets.inputs import (
     FormInput,
     MoneyInput,
@@ -41,6 +44,10 @@ from zyra.ui.widgets.shortcut_bar import ShortcutBar, ShortcutChip
 from zyra.ui.widgets.tables import StyledTable, TableWithEmptyState
 
 __all__ = [
+    "DRAW_ROLE",
+    "ActionsDelegate",
+    "BadgeDelegate",
+    "RowAction",
     # botones
     "Button",
     "PrimaryButton",
@@ -54,12 +61,14 @@ __all__ = [
     # tarjetas
     "Card",
     "SectionCard",
+    "scroll_list",
     "KPICard",
     "StatChip",
     "Badge",
     "EmptyState",
     "AlertRow",
     "DeltaPill",
+    "ElidedLabel",
     "IconBadge",
     "SegmentedControl",
     "ShareRow",

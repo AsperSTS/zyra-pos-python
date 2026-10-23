@@ -30,6 +30,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_inspect.add_argument("fdb", help="Ruta al archivo .FDB")
 
+    p_import = sub.add_parser(
+        "import-fdb",
+        help="Migra un .FDB de Eleventa a un SQLite NUEVO (esquema v2), sin Firebird ni software externo.",
+    )
+    p_import.add_argument("fdb", help="Ruta al PDVDATA.FDB (se lee una copia; el original no se toca)")
+    p_import.add_argument("-o", "--output", required=True, help="Archivo SQLite nuevo (no se escribe sobre uno existente)")
+    p_import.add_argument("--overwrite", action="store_true", help="Reemplazar el destino si ya existe")
+    p_import.add_argument("--report", help="Guardar el reporte de conciliación en este archivo de texto")
+
+    p_summary = sub.add_parser(
+        "resumen",
+        help="Resumen por día de una base de Zyra o importada (tickets, totales, efectivo, existencias) para comparar con Eleventa.",
+    )
+    p_summary.add_argument("database", help="Base SQLite de Zyra o la que dejó import-fdb")
+    p_summary.add_argument("--dias", type=int, default=7, help="Cuántos días mostrar (por omisión 7)")
+    p_summary.add_argument("--dia", help="Último día a mostrar, AAAA-MM-DD (por omisión, el último con ventas)")
+    p_summary.add_argument("--productos", help="Códigos de los productos a revisar, separados por coma (por omisión, los 10 más vendidos)")
+    p_summary.add_argument("--csv", help="Guardar también el resumen en este archivo CSV")
+
     p_extract = sub.add_parser(
         "extract", help="Vuelca la base Firebird a un archivo de staging."
     )
@@ -63,6 +82,42 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 # ── Comandos ─────────────────────────────────────────────────────────────
+
+
+def cmd_import_fdb(args) -> int:
+    from zyra.migration.eleventa.direct import MigrationError, migrate
+    from zyra.migration.eleventa.fdb_reader import FdbError
+
+    try:
+        report = migrate(args.fdb, args.output, overwrite=args.overwrite)
+    except (MigrationError, FdbError) as exc:
+        print(f"No se migró nada: {exc}", file=sys.stderr)
+        return 2
+    text = report.text()
+    print(text)
+    if args.report:
+        Path(args.report).write_text(text + "\n", encoding="utf-8")
+    print(f"\nBase nueva: {args.output}")
+    return 0 if report.ok else 1
+
+
+def cmd_summary(args) -> int:
+    from zyra.migration.summary import render, summarize, write_csv
+
+    codes = [c.strip() for c in args.productos.split(",") if c.strip()] if args.productos else None
+    try:
+        summary = summarize(Path(args.database), days=max(1, args.dias), end_day=args.dia, product_codes=codes)
+    except (OSError, ValueError) as exc:
+        print(f"No se pudo leer la base: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # una base que no es de Zyra
+        print(f"Esa base no tiene la forma de Zyra: {exc}", file=sys.stderr)
+        return 2
+    print(render(summary))
+    if args.csv:
+        write_csv(summary, Path(args.csv))
+        print(f"\nGuardado en {args.csv}")
+    return 0
 
 
 def cmd_inspect(args) -> int:
@@ -201,6 +256,8 @@ def cmd_load(args) -> int:
 
 
 COMMANDS = {
+    "import-fdb": cmd_import_fdb,
+    "resumen": cmd_summary,
     "inspect": cmd_inspect,
     "extract": cmd_extract,
     "introspect": cmd_introspect,

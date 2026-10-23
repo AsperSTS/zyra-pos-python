@@ -48,8 +48,64 @@ def test_checkout_rechaza_pago_insuficiente(caja):
 
 
 def test_checkout_rechaza_carrito_vacio(caja):
-    with pytest.raises(SaleError, match="Agrega artículos"):
+    with pytest.raises(SaleError, match="Agregue artículos"):
         sales_service.checkout(Cart(), "efectivo", 0.0)
+
+
+def test_carrito_no_acepta_cantidad_negativa(caja):
+    cart = Cart()
+    with pytest.raises(SaleError, match="cantidad"):
+        cart.add(caja.find_for_sale("1001"), quantity=-1)
+    assert cart.is_empty()
+
+
+def test_checkout_rechaza_cantidad_alterada_sin_cambiar_stock(caja):
+    from zyra.data.database import session_scope
+    from zyra.data.models import Sale
+
+    cart = Cart()
+    cart.add(caja.find_for_sale("1001"))
+    cart.lines[0].quantity = -1
+    with pytest.raises(SaleError, match="cantidad"):
+        sales_service.checkout(cart, "efectivo", 0.0)
+    assert caja.find_for_sale("1001").stock == 10.0
+    with session_scope() as db:
+        assert db.query(Sale).count() == 0
+
+
+def test_checkout_rechaza_metodo_no_reconocido(caja):
+    cart = Cart()
+    cart.add(caja.find_for_sale("1001"))
+    with pytest.raises(SaleError, match="método"):
+        sales_service.checkout(cart, "regalo", 20.0)
+    assert caja.find_for_sale("1001").stock == 10.0
+
+
+def test_fiado_no_registra_dinero_que_no_entro(caja):
+    cart = Cart()
+    cart.add(caja.find_for_sale("1001"))
+    with pytest.raises(SaleError, match="fiado"):
+        sales_service.checkout(cart, "fiado", 20.0, customer_name="MARÍA")
+
+
+def test_fallo_al_aplicar_precio_pendiente_revierte_toda_la_venta(caja, monkeypatch):
+    from zyra.data.database import session_scope
+    from zyra.data.models import Sale
+    from zyra.services import stock_service
+
+    cart = Cart()
+    cart.add(caja.find_for_sale("1001"))
+
+    def fail(_db=None):
+        raise RuntimeError("falló precio pendiente")
+
+    monkeypatch.setattr(stock_service, "apply_pending_price_changes", fail)
+    with pytest.raises(RuntimeError, match="precio pendiente"):
+        sales_service.checkout(cart, "efectivo", 20.0)
+
+    assert caja.find_for_sale("1001").stock == 10.0
+    with session_scope() as db:
+        assert db.query(Sale).count() == 0
 
 
 def test_fiado_requiere_cliente(caja):

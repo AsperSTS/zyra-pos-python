@@ -79,13 +79,14 @@ def cmd_restore(args) -> int:
     if not args.si:
         # Restaurar reemplaza el negocio entero; sin confirmación explícita, un
         # comando mal tecleado se lo lleva.
-        respuesta = input("\n¿Reemplazar los datos actuales? [escribe SI]: ")
+        respuesta = input("\n¿Reemplazar los datos actuales? [escriba SI]: ")
         if respuesta.strip().upper() != "SI":
             print("Cancelado.")
             return 1
 
     try:
-        manifest = restore_backup(path)
+        # Desde la terminal ya se tiene acceso a los archivos de la base.
+        manifest = restore_backup(path, check_permission=False)
     except BackupError as exc:
         print(f"La restauración falló:\n  {exc}", file=sys.stderr)
         return 1
@@ -158,7 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--quiet", action="store_true", help="Menos mensajes")
     sub = parser.add_subparsers(dest="comando", required=True)
 
-    crear = sub.add_parser("crear", help="Crea un respaldo")
+    crear = sub.add_parser("crear", help="Cree un respaldo")
     crear.add_argument("--destino", help="Ruta exacta (por ejemplo, una USB)")
     crear.add_argument("--nota", default="", help="Nota para recordar por qué")
     crear.set_defaults(func=cmd_create)

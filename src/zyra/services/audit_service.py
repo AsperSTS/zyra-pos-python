@@ -9,6 +9,7 @@ secundario.
 from __future__ import annotations
 
 import datetime as _dt
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from loguru import logger
@@ -103,7 +104,7 @@ def history(
         ]
 
 
-def recent_failures(user_name: str, minutes: int) -> int:
+def recent_failures(user_name: str, minutes: int, *, db=None) -> int:
     """Intentos fallidos de este usuario en los últimos `minutes`.
 
     Es la base del bloqueo por fuerza bruta: se cuenta contra la bitácora en
@@ -113,7 +114,7 @@ def recent_failures(user_name: str, minutes: int) -> int:
     from zyra.data.models.audit import AUDIT_LOGIN, AUDIT_LOGIN_FAILED
 
     since = _dt.datetime.now() - _dt.timedelta(minutes=minutes)
-    with session_scope() as db:
+    with (nullcontext(db) if db is not None else session_scope()) as db:
         # Un login exitoso borra la cuenta: si el dueño entró bien, los
         # intentos previos fueron dedazos suyos, no un ataque.
         last_success = (

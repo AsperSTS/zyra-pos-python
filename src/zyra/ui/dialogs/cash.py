@@ -8,7 +8,9 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QRadioButton,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from zyra.config.settings import get_settings
@@ -44,8 +46,8 @@ class OpenRegisterDialog(QDialog):
         layout.addWidget(label("Abrir caja", role="title"))
         layout.addWidget(
             label(
-                "¿Con cuánto dinero empiezas? Es el cambio que dejas en el "
-                "cajón para dar vueltos.",
+                "Indique el fondo inicial: el efectivo que se deja en el cajón "
+                "para dar cambio.",
                 role="subtitle",
             )
         )
@@ -221,15 +223,20 @@ class CloseRegisterDialog(QDialog):
                 )
             )
 
-        layout.addWidget(self._build_summary())
+        self.tabs = QTabWidget()
+        count_page = QWidget()
+        count_layout = QVBoxLayout(count_page)
+        self.tabs.addTab(count_page, "Conteo")
+        self.tabs.addTab(self._build_summary(), "Desglose del turno")
+        layout.addWidget(self.tabs)
 
         form = QFormLayout()
         form.setSpacing(SPACE[3])
         self.inp_counted = MoneyInput()
         self.inp_notes = FormInput("Nota del corte (opcional)")
-        form.addRow("¿Cuánto contaste?:", self.inp_counted)
+        form.addRow("Efectivo contado:", self.inp_counted)
         form.addRow("Nota:", self.inp_notes)
-        layout.addLayout(form)
+        count_layout.addLayout(form)
 
         self.card_result = Card()
         result_layout = QVBoxLayout(self.card_result)
@@ -237,10 +244,16 @@ class CloseRegisterDialog(QDialog):
         self.lbl_result = label("", role="section")
         self.lbl_result.setWordWrap(True)
         result_layout.addWidget(self.lbl_result)
-        layout.addWidget(self.card_result)
+        count_layout.addWidget(self.card_result)
+        count_layout.addStretch()
         self.card_result.setVisible(False)
 
         buttons = QHBoxLayout()
+        # Quien no cuenta el cajón cierra igual: queda registrado "sin conteo", no como un faltante.
+        self.btn_skip = SecondaryButton("Sin contar")
+        self.btn_skip.setToolTip("Cerrar el turno sin contar el cajón; queda registrado como cierre sin conteo")
+        self.btn_skip.clicked.connect(self._close_uncounted)
+        buttons.addWidget(self.btn_skip)
         buttons.addStretch()
         cancel = SecondaryButton("Cancelar")
         cancel.clicked.connect(self.reject)
@@ -285,7 +298,9 @@ class CloseRegisterDialog(QDialog):
             self.tbl.setItem(
                 row, 1, money_cell(monto, color=DANGER if monto < 0 else None)
             )
-        self.tbl.setMaximumHeight(160)
+        # Los cuatro conceptos completos: con alto máximo de 160 px, "Salidas de
+        # efectivo" quedaba escondida y el corte no se entendía.
+        self.tbl.fit_height()
         layout.addWidget(self.tbl)
 
         detalle = label(
@@ -307,6 +322,7 @@ class CloseRegisterDialog(QDialog):
         self.card_result.setVisible(True)
 
     def _on_accept(self) -> None:
+        self.tabs.setCurrentIndex(0)
         if self.session is None:
             self.reject()
             return
@@ -314,7 +330,7 @@ class CloseRegisterDialog(QDialog):
         if self.blind and not self._revealed:
             # Primer clic: se congela el conteo y se revela la diferencia.
             if self.inp_counted.value() <= 0 and not self.inp_counted.text().strip():
-                warn(self, "Falta el conteo", "Escribe cuánto dinero contaste.")
+                warn(self, "Falta el conteo", "Escriba el efectivo contado.")
                 return
             self._reveal()
             return
@@ -332,20 +348,20 @@ class CloseRegisterDialog(QDialog):
         elif diferencia < 0:
             texto = (
                 f"Faltan {fmt_money(abs(diferencia))}.\n"
-                f"Contaste {fmt_money(contado)} y debería haber "
+                f"Efectivo contado: {fmt_money(contado)}; esperado: "
                 f"{fmt_money(esperado)}."
             )
             color = DANGER
         else:
             texto = (
                 f"Sobran {fmt_money(diferencia)}.\n"
-                f"Contaste {fmt_money(contado)} y debería haber "
+                f"Efectivo contado: {fmt_money(contado)}; esperado: "
                 f"{fmt_money(esperado)}."
             )
             color = WARNING
 
         self.lbl_result.setText(texto)
-        self.lbl_result.setStyleSheet(f"color:{color}; font-size:15px; font-weight:700;")
+        self.lbl_result.setStyleSheet(f"color:{color}; font-size:15px; font-weight:600;")
         self.card_result.setVisible(True)
         # El conteo ya no se puede cambiar: si se pudiera, ver la diferencia y
         # "corregir" el número sería trivial.
@@ -353,10 +369,16 @@ class CloseRegisterDialog(QDialog):
         self._revealed = True
         self.btn_accept.setText("Cerrar caja")
 
-    def _close(self) -> None:
+    def _close_uncounted(self) -> None:
+        if self.session is None:
+            self.reject()
+            return
+        self._close(counted=False)
+
+    def _close(self, counted: bool = True) -> None:
         try:
             self.result_session = cash_service.close_session(
-                self.inp_counted.value(), self.inp_notes.text()
+                self.inp_counted.value() if counted else None, self.inp_notes.text()
             )
         except CashError as exc:
             warn(self, "No se pudo cerrar", str(exc))

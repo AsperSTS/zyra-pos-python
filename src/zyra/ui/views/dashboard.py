@@ -15,6 +15,14 @@ La pantalla responde tres preguntas en el orden en que el dueño se las hace:
 Toda la información sale de `dashboard_service.load()` en una sola llamada. La
 vista no arma consultas.
 
+## Todo cabe en la pantalla
+
+Antes la pantalla medía más que el monitor y había que hacer scroll para ver
+las alertas: en una caja con un monitor de 1366×768 lo importante quedaba
+abajo, fuera de la vista. Ahora el encabezado y las cifras están siempre
+visibles y lo demás se reparte en **tres pestañas** que llenan el alto que
+sobra, sin scroll de pantalla.
+
 ## Sólo se refresca cuando se ve
 
 El dashboard anterior consultaba la base cada minuto **aunque estuvieras en
@@ -23,19 +31,25 @@ otra pantalla**. Ahora el temporizador arranca al entrar y se detiene al salir.
 
 from __future__ import annotations
 
+from functools import partial
+
 from loguru import logger
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFrame,
     QGridLayout,
     QHBoxLayout,
-    QScrollArea,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from zyra.config.paths import demo_mode
 from zyra.config.settings import get_settings
-from zyra.config.theme import INK, SPACE, SUCCESS, Breakpoint
+from zyra.config.theme import (
+    INK,
+    SPACE,
+    Breakpoint,
+)
 from zyra.core.formatting import (
     fmt_date_long,
     fmt_money,
@@ -46,22 +60,34 @@ from zyra.core.formatting import (
 )
 from zyra.services import auth_service, dashboard_service
 from zyra.services.dashboard_service import PERIOD_LABELS, PERIOD_TODAY, DashboardData
+from zyra.ui.data_refresh import DataRefreshController
 from zyra.ui.helpers import ALIGN_RIGHT, cell, centered, clear_layout, label, money_cell
+from zyra.ui.pdf_export import PdfExportController
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import (
-    AlertRow,
     Badge,
     Button,
     Card,
+    IconButton,
     EmptyState,
     KPICard,
     MplCanvas,
+    SecondaryButton,
     SectionCard,
     SegmentedControl,
     ShareRow,
+    StyledCombo,
     StyledTable,
+    scroll_list,
 )
-from zyra.ui.widgets.charts import draw_bars
+from zyra.ui.widgets.alerts import AlertList
+from zyra.ui.widgets.charts import CategoryDonut, draw_bars
+from zyra.ui.widgets.data_state import (
+    DataState,
+    financial_guide,
+    metric_description,
+    metric_period,
+)
 
 PAYMENT_TONES = {"efectivo": "success", "tarjeta": "info", "transferencia": "neutral", "fiado": "warning"}
 
@@ -79,46 +105,48 @@ class DashboardView(BaseView):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._period = PERIOD_TODAY
+        self._period = "anio" if demo_mode() == "year" else PERIOD_TODAY
         self._data: DashboardData | None = None
+        self._refreshing = False
+        self._pdf_export = PdfExportController(self)
+        self._queries = DataRefreshController(self)
+        self._queries.ready.connect(self._receive_data)
+        self._queries.failed.connect(self._query_failed)
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        outer.addWidget(scroll)
-
-        container = QWidget()
         # Con selector, no `setStyleSheet("background:transparent;")` a secas:
         # una hoja local sin selector **se hereda a todos los hijos** y le gana
         # a la global. Así la tarjeta oscura salía blanca con el número en
         # blanco, y el período seleccionado quedaba invisible.
-        container.setObjectName("DashboardContent")
-        container.setStyleSheet("QWidget#DashboardContent { background: transparent; }")
-        scroll.viewport().setObjectName("DashboardViewport")
-        scroll.viewport().setStyleSheet("QWidget#DashboardViewport { background: transparent; }")
-        self._root = QVBoxLayout(container)
+        self.setObjectName("DashboardContent")
+        self.setStyleSheet("QWidget#DashboardContent { background: transparent; }")
+        self._root = QVBoxLayout(self)
         padding = self.breakpoint.content_padding
-        self._root.setContentsMargins(padding, SPACE[5], padding, padding)
-        self._root.setSpacing(SPACE[5])
-        scroll.setWidget(container)
+        self._root.setContentsMargins(padding, SPACE[4], padding, padding)
+        self._root.setSpacing(SPACE[4])
 
         self._root.addLayout(self._build_header())
 
-        self.kpi_grid = QGridLayout()
-        self.kpi_grid.setSpacing(SPACE[4])
-        self._root.addLayout(self.kpi_grid)
+        self.data_state = DataState()
+        self.data_state.retry.connect(self.refresh)
+        self._root.addWidget(self.data_state, 1)
 
-        self._root.addLayout(self._build_middle())
-        self._root.addLayout(self._build_breakdowns())
-        self._root.addLayout(self._build_bottom())
-        self._root.addStretch()
+        self.kpi_grid = QGridLayout()
+        self.kpi_grid.setSpacing(SPACE[3])
+        self.data_state.content_layout.addLayout(self.kpi_grid)
+
+        # Tres pestañas en vez de una página larga: lo de abajo ya no se
+        # descubre haciendo scroll, se ve que existe.
+        self.tabs = QTabWidget()
+        self.tabs.addTab(_page(self._build_middle()), "Vista general")
+        self.tabs.addTab(_page(self._build_breakdowns()), "Productos más vendidos")
+        self.tabs.addTab(_page(self._build_bottom()), "Últimas ventas")
+        self.tabs.addTab(financial_guide(), "Cómo leer las cifras")
+        self.data_state.content_layout.addWidget(self.tabs, 1)
 
         self._timer = QTimer(self)
         self._timer.setInterval(max(15, get_settings().dashboard_refresh_seconds) * 1000)
-        self._timer.timeout.connect(self.refresh)
+        self._timer.timeout.connect(self._auto_refresh)
+        self._drawn_at = 0.0
 
     # ── Construcción ─────────────────────────────────────────────────────
 
@@ -133,7 +161,9 @@ class DashboardView(BaseView):
 
         meta = QHBoxLayout()
         meta.setSpacing(SPACE[3])
-        self.lbl_date = label("", role="subtitle")
+        self.lbl_date = label("", role="caption")
+        self.lbl_date.setWordWrap(False)
+        self.lbl_date.setMinimumHeight(26)
         meta.addWidget(self.lbl_date)
         self.badge_register = Badge("", "neutral")
         meta.addWidget(self.badge_register)
@@ -141,10 +171,30 @@ class DashboardView(BaseView):
         column.addLayout(meta)
         row.addLayout(column, 1)
 
-        self.segmented = SegmentedControl(list(PERIOD_LABELS.items()), PERIOD_TODAY)
+        self.segmented = SegmentedControl(list(PERIOD_LABELS.items()), self._period)
         self.segmented.changed.connect(self._on_period)
         row.addWidget(self.segmented, 0, Qt.AlignVCenter)
+        self.btn_pdf = SecondaryButton("PDF", "exportar")
+        self.btn_pdf.setAccessibleName("Guardar reporte del negocio en PDF")
+        self.btn_pdf.setToolTip("Cifras, gráficas, productos y avisos del período")
+        # Solo se oculta si no hay permiso: `setVisible(True)` en un botón sin padre aún lo abre como ventana suelta.
+        if not auth_service.can("ver_reportes"):
+            self.btn_pdf.hide()
+        self.btn_pdf.setEnabled(False)
+        self.btn_pdf.clicked.connect(self._save_pdf)
+        row.addWidget(self.btn_pdf)
+        # Solo ícono: la fila del encabezado ya está llena a anchos chicos.
+        self.btn_seasons = IconButton("reportes", "Temporadas: qué meses venden más o menos que un mes normal", "secondary")
+        if not auth_service.can("ver_reportes"):
+            self.btn_seasons.hide()
+        self.btn_seasons.clicked.connect(self._show_seasons)
+        row.addWidget(self.btn_seasons)
         return row
+
+    def _show_seasons(self) -> None:
+        from zyra.ui.dialogs import SeasonsDialog
+
+        SeasonsDialog(self).exec()
 
     def _build_middle(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -153,58 +203,84 @@ class DashboardView(BaseView):
         self.chart_card = SectionCard("Ventas por hora", "", "reportes")
         self.lbl_busiest = label("", role="caption")
         self.chart_card.header_layout().addWidget(self.lbl_busiest)
-        self.canvas = MplCanvas(7, 2.8)
-        self.canvas.setMinimumHeight(260)
+        self.canvas = MplCanvas(7, 2.6)
+        self.canvas.setMinimumHeight(100)
         self.chart_card.content_layout().addWidget(self.canvas)
-        row.addWidget(self.chart_card, 5)
+        row.addWidget(self.chart_card, 4)
 
-        self.alerts_card = SectionCard("Necesita tu atención", "", "alerta")
-        self.alerts_layout = QVBoxLayout()
-        self.alerts_layout.setSpacing(SPACE[2])
-        self.alerts_card.content_layout().addLayout(self.alerts_layout)
-        self.alerts_card.content_layout().addStretch()
-        self.alerts_card.setMinimumWidth(320)
-        row.addWidget(self.alerts_card, 3)
+        self.overview_categories = SectionCard("Categorías", "Ventas brutas", "etiqueta")
+        self.category_donut = CategoryDonut()
+        self.overview_categories.content_layout().addWidget(self.category_donut, 1)
+        row.addWidget(self.overview_categories, 3)
+
+        self.alerts_card = SectionCard("Necesita atención", "Avisos actuales · despliega el detalle", "alerta")
+        self.alert_list = AlertList()
+        self.alert_list.action.connect(self.navigate_requested)
+        self.alerts_card.content_layout().addWidget(self.alert_list, 1)
+        row.addWidget(self.alerts_card, 4)
         return row
 
-    def _build_breakdowns(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(SPACE[4])
+    def _build_breakdowns(self) -> QVBoxLayout:
+        row = QVBoxLayout()
+        row.setSpacing(SPACE[2])
+        self.lbl_product_period = label("", role="caption")
+        self.lbl_product_period.setWordWrap(True)
+        row.addWidget(self.lbl_product_period)
+        self.breakdown_tabs = QTabWidget()
 
-        self.top_card = SectionCard("Lo más vendido", "Por ingresos", "estrella")
-        self.tbl_top = StyledTable(["PRODUCTO", "PIEZAS", "VENTAS"], stretch_column=0, numeric_columns=(1, 2))
-        self.tbl_top.setMinimumHeight(250)
-        self.top_card.content_layout().addWidget(self.tbl_top)
-        self.empty_top = EmptyState("estrella", "Sin ventas todavía", "Aquí verás lo que más se vende.")
+        self.top_card = SectionCard("Ranking por ingresos netos", "Hasta 5 productos · incluye devoluciones e inactivos", "estrella")
+        self.tbl_top = StyledTable(["PRODUCTO", "CANTIDAD", "INGRESOS", "UTILIDAD", "STOCK"], stretch_column=0, numeric_columns=(1, 2, 3, 4))
+        self.tbl_top.setMinimumHeight(60)
+        self.tbl_top.setAccessibleName("Productos ordenados por ingresos netos")
+        self.top_card.content_layout().addWidget(self.tbl_top, 1)
+        self.lbl_product_totals = label("", role="caption")
+        self.lbl_product_totals.setWordWrap(True)
+        self.top_card.content_layout().addWidget(self.lbl_product_totals)
+        self.empty_top = EmptyState("estrella", "Sin movimientos en este período", "Las ventas y devoluciones aparecerán aquí.")
         self.top_card.content_layout().addWidget(self.empty_top)
-        row.addWidget(self.top_card, 4)
+        self.breakdown_tabs.addTab(self.top_card, "Ranking")
+
+        evolution = SectionCard("Evolución por producto", "Ingresos netos · costo histórico en la utilidad", "reportes")
+        self.cmb_product = StyledCombo(min_width=120)
+        self.cmb_product.setAccessibleName("Producto para consultar su evolución")
+        self.cmb_product.setSizeAdjustPolicy(StyledCombo.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_product.currentIndexChanged.connect(self._render_product_evolution)
+        # En el encabezado de la tarjeta (a la derecha del título), no en su propio renglón: a 543 px de alto no cabe uno más.
+        evolution.header_layout().addWidget(self.cmb_product)
+        self.product_canvas = MplCanvas(7, 2.6)
+        self.product_canvas.setMinimumHeight(60)
+        evolution.content_layout().addWidget(self.product_canvas, 1)
+        self.breakdown_tabs.addTab(evolution, "Evolución")
 
         self.categories_card = SectionCard("Por categoría", "Participación en ventas", "etiqueta")
-        self.categories_layout = QVBoxLayout()
-        self.categories_layout.setSpacing(SPACE[3])
-        self.categories_card.content_layout().addLayout(self.categories_layout)
-        self.categories_card.content_layout().addStretch()
-        row.addWidget(self.categories_card, 3)
+        self.categories_scroll, self.categories_layout = scroll_list()
+        self.categories_card.content_layout().addWidget(self.categories_scroll, 1)
+        self.breakdown_tabs.addTab(self.categories_card, "Categorías")
 
-        self.payments_card = SectionCard("Formas de pago", "Cómo te pagan", "billetera")
-        self.payments_layout = QVBoxLayout()
-        self.payments_layout.setSpacing(SPACE[3])
-        self.payments_card.content_layout().addLayout(self.payments_layout)
-        self.payments_card.content_layout().addStretch()
-        row.addWidget(self.payments_card, 3)
+        self.payments_card = SectionCard("Formas de pago", "Ventas netas · método original", "billetera")
+        self.payments_scroll, self.payments_layout = scroll_list()
+        self.payments_card.content_layout().addWidget(self.payments_scroll, 1)
+        self.breakdown_tabs.addTab(self.payments_card, "Formas de pago")
+        row.addWidget(self.breakdown_tabs, 1)
         return row
 
     def _build_bottom(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(SPACE[4])
 
-        self.recent_card = SectionCard("Últimas ventas", "Lo que acaba de pasar", "ticket")
+        self.recent_card = SectionCard("Últimas ventas", "Tickets originales del período", "ticket")
         self.tbl_recent = StyledTable(
             ["CUÁNDO", "TICKET", "ARTÍCULOS", "PAGO", "CAJERO", "TOTAL"],
             stretch_column=0,
             numeric_columns=(2, 5),
         )
-        self.tbl_recent.setMinimumHeight(260)
+        self.tbl_recent.setMinimumHeight(110)
+        # La insignia de pago no cuenta para "ajustar al contenido": sin ancho
+        # fijo, la columna medía 27 px y se leía "Efe…".
+        self.tbl_recent.fix_column_width(3, 150)
+        self.tbl_recent.fix_column_width(1, 90)
+        self.tbl_recent.fix_column_width(5, 110)
+        self.tbl_recent.set_touch_mode(True)
         self.recent_card.content_layout().addWidget(self.tbl_recent)
         self.empty_recent = EmptyState("ticket", "Todavía no hay ventas", "Cobra la primera desde el Punto de Venta.")
         self.recent_card.content_layout().addWidget(self.empty_recent)
@@ -215,7 +291,7 @@ class DashboardView(BaseView):
 
     def _build_quick_actions(self) -> Card:
         """Accesos directos a lo que más se hace. Botones grandes (Fitts)."""
-        card = SectionCard("Accesos rápidos", "Lo que más se usa", "flecha_arriba_derecha")
+        card = SectionCard("Accesos rápidos", "Operaciones frecuentes", "flecha_arriba_derecha")
         grid = QGridLayout()
         grid.setSpacing(SPACE[3])
 
@@ -230,7 +306,7 @@ class DashboardView(BaseView):
         self._quick_buttons: list[tuple[Button, str | None]] = []
         for position, (text, icon, target, permission, variant) in enumerate(acciones):
             button = Button(text, icon, variant=variant)
-            button.setMinimumHeight(48)
+            button.setMinimumHeight(44)
             button.clicked.connect(lambda _c=False, t=target: self.navigate_requested.emit(t))
             grid.addWidget(button, position // 2, position % 2)
             self._quick_buttons.append((button, permission))
@@ -241,12 +317,41 @@ class DashboardView(BaseView):
 
     # ── Ciclo de vida ────────────────────────────────────────────────────
 
+    #: Aunque no cambie nada, la tendencia "contra la misma hora de ayer" se mueve con el reloj: se renueva al menos cada tanto.
+    MAX_AGE_SECONDS = 300
+
     def on_enter(self) -> None:
-        self.refresh()
+        self._timer.setInterval(get_settings().dashboard_refresh_seconds * 1000)
+        if self._is_stale():
+            self.request_refresh(silent=self._data is not None)  # ya hay cifras a la vista: se renuevan sin tapar la pantalla
         self._timer.start()
+
+    def _is_stale(self) -> bool:
+        """¿Hace falta volver a calcular? No si nada cambió, es el mismo período y las cifras son recientes."""
+        import time
+
+        return (
+            self._data is None
+            or self._drawn_with != self._key_now()
+            or time.monotonic() - self._drawn_at > self.MAX_AGE_SECONDS
+        )
+
+    def _key_now(self) -> tuple:
+        return (*self._data_key(), self._period)
+
+    def _auto_refresh(self) -> None:
+        """Temporizador: solo recarga si de verdad hay algo nuevo, y sin ocultar las cifras que ya se ven."""
+        if self._is_stale() and not self._queries.busy:
+            self.request_refresh(silent=True)
 
     def on_leave(self) -> None:
         self._timer.stop()
+        self._pdf_export.cancel()
+        self._queries.cancel()
+
+    def _save_pdf(self) -> None:
+        if self._data is not None:
+            self._pdf_export.save(self._data.window)
 
     def notify_changed(self) -> None:
         """Otra pantalla cambió los números (una venta, un abono).
@@ -256,21 +361,14 @@ class DashboardView(BaseView):
         gratis.
         """
         if self.isVisible():
-            self.refresh()
+            self.request_refresh()
 
     def _on_period(self, period: str) -> None:
         self._period = period
-        self.refresh()
+        self.request_refresh()
 
-    def refresh(self) -> None:
-        try:
-            self._data = dashboard_service.load(self._period)
-        except Exception:
-            # Una consulta rota no puede tumbar la pantalla principal.
-            logger.exception("Error cargando el dashboard")
-            return
-
-        data = self._data
+    def _apply_data(self, data):
+        self.data_state.prepare_content()
         self._render_header(data)
         self._render_kpis(data)
         self._render_chart(data)
@@ -279,6 +377,65 @@ class DashboardView(BaseView):
         self._render_shares(data)
         self._render_recent(data)
         self._render_quick_actions()
+        self._update_recent_columns()
+        self.data_state.show_content(empty=data.is_empty)
+
+    def request_refresh(self, silent: bool = False):
+        """Pide las cifras. `silent=True` deja a la vista las que ya hay (una recarga automática no debe tapar la pantalla)."""
+        self._requested_key = self._key_now()
+        if not silent:
+            self._data = None
+            self.btn_pdf.setEnabled(False)
+            self.data_state.show_loading(f"Preparando el resumen: {self._period_label()}")
+        self._queries.request(partial(dashboard_service.load, self._period))
+
+    def _period_label(self) -> str:
+        from zyra.core.periods import PERIOD_LABELS
+
+        return PERIOD_LABELS.get(self._period, "").lower()
+
+    def _receive_data(self, data):
+        try:
+            self._data = data
+            self._apply_data(data)
+            import time
+
+            self._drawn_with = getattr(self, "_requested_key", self._key_now())
+            self._drawn_at = time.monotonic()
+            self.btn_pdf.setVisible(auth_service.can("ver_reportes"))
+            self.btn_pdf.setEnabled(auth_service.can("ver_reportes"))
+        except Exception:
+            logger.exception("Error dibujando análisis")
+            self._query_failed(False)
+
+    def _query_failed(self, denied):
+        self._data = None
+        self.btn_pdf.setEnabled(False)
+        self.data_state.show_error(denied=denied)
+
+    def refresh(self) -> None:
+        if self._refreshing:
+            return
+        self._queries.cancel()
+        self._refreshing = True
+        self.segmented.setEnabled(False)
+        self.data_state.show_loading()
+        try:
+            self._data = dashboard_service.load(self._period)
+            data = self._data
+            self._apply_data(data)
+        except auth_service.PermissionDenied:
+            self._data = None
+            self.data_state.show_error(denied=True)
+        except Exception:
+            logger.exception("Error cargando el dashboard")
+            self._data = None
+            self.data_state.show_error()
+        finally:
+            self.segmented.setEnabled(True)
+            self._refreshing = False
+            self.btn_pdf.setVisible(auth_service.can("ver_reportes"))
+            self.btn_pdf.setEnabled(self._data is not None)
 
     # ── Pintado ──────────────────────────────────────────────────────────
 
@@ -286,7 +443,8 @@ class DashboardView(BaseView):
         session = auth_service.current()
         nombre = session.name.split()[0].title() if session else ""
         self.lbl_greeting.setText(f"{greeting_for()}, {nombre}" if nombre else greeting_for())
-        self.lbl_date.setText(fmt_date_long().capitalize())
+        self.lbl_date.setText(("DEMO · " if demo_mode() else "") +
+                              fmt_date_long().capitalize())
 
         abierta = data.register_open
         self.badge_register.setText("● Caja abierta" if abierta else "● Caja cerrada")
@@ -298,47 +456,59 @@ class DashboardView(BaseView):
     def _render_kpis(self, data: DashboardData) -> None:
         clear_layout(self.kpi_grid)
         comparacion = data.window.comparison_label
+        period = metric_period(data.window)
+        context = lambda definition: metric_description(data.window, definition)  # noqa: E731
 
         cards = [
             KPICard(
-                f"Ventas · {data.window.label.lower()}",
+                "Ventas netas",
                 fmt_money(data.revenue.value),
                 "cobrar",
                 trend=data.revenue.change_pct,
-                subtitle=comparacion if data.revenue.change_pct is not None else "sin período para comparar",
+                subtitle=comparacion if data.revenue.change_pct is not None else _sin_comparacion(data),
                 hero=True,
+                period=period,
+                description=context("Ventas registradas menos devoluciones del período, en pesos mexicanos (MXN). Incluye fiados; no es efectivo de caja."),
             ),
             KPICard(
                 "Tickets",
                 fmt_qty(data.tickets.value),
                 "ticket",
                 trend=data.tickets.change_pct,
-                subtitle=f"{fmt_qty(data.items_sold)} artículos",
+                subtitle="ventas registradas" + ("" if data.tickets.change_pct is not None else " · " + _sin_comparacion(data)),
+                period=period,
+                description=context("Número de tickets registrados en el período. Una devolución no borra el ticket original."),
             ),
             KPICard(
                 "Ticket promedio",
                 fmt_money(data.avg_ticket.value),
                 "billetera",
                 trend=data.avg_ticket.change_pct,
-                subtitle="por venta",
+                subtitle="ventas netas entre número de tickets",
+                period=period,
+                description=context("Ingresos netos divididos entre tickets del período, en pesos mexicanos (MXN). Sin tickets se muestra cero."),
             ),
         ]
         if data.profit is not None:
             cards.append(
                 KPICard(
-                    "Utilidad",
+                    "Utilidad estimada",
                     fmt_money(data.profit.value),
                     "sube",
-                    tone="success",
+                    tone="danger" if data.profit.value < 0 else "success",
                     trend=data.profit.change_pct,
-                    subtitle=f"margen {fmt_percent(data.margin_pct)}",
+                    subtitle=f"margen {fmt_percent(data.margin_pct)}" if data.margin_pct is not None else "sin costos registrados para calcular el margen",
+                    period=period,
+                    description=context("Ingresos netos menos costo histórico vendido, más costo histórico devuelto, en pesos mexicanos (MXN). No descuenta gastos ni equivale a caja."),
                 )
             )
 
         # Por el ancho real del contenido, no el de la ventana: la barra
         # lateral se come ~230 px y con el breakpoint de ventana salían 2
         # columnas donde caben 4.
-        columns = 4 if self.width() >= 980 else 2
+        columns = 4 if self.width() >= 800 else 2
+        for column in range(self.kpi_grid.columnCount()):
+            self.kpi_grid.setColumnStretch(column, 0)
         for index, card in enumerate(cards):
             self.kpi_grid.addWidget(card, index // columns, index % columns)
         for column in range(columns):
@@ -349,6 +519,9 @@ class DashboardView(BaseView):
             self.chart_card.title_label.setText(SERIES_TITLES.get(data.window.key, "Ventas"))
 
         self.lbl_busiest.setText(f"Hora pico: {data.busiest_hour}" if data.busiest_hour else "")
+        signature = tuple((p.label, p.value, p.is_current) for p in data.series)
+        if getattr(self, "_chart_signature", None) == signature:
+            return
         draw_bars(
             self.canvas,
             [p.label for p in data.series],
@@ -356,42 +529,78 @@ class DashboardView(BaseView):
             [p.is_current for p in data.series],
         )
 
+        self._chart_signature = signature
+
     def _render_alerts(self, data: DashboardData) -> None:
-        clear_layout(self.alerts_layout)
-        if not data.alerts:
-            ok = QFrame()
-            ok.setObjectName("ZyraSoft")
-            layout = QHBoxLayout(ok)
-            layout.setContentsMargins(SPACE[3], SPACE[3], SPACE[3], SPACE[3])
-            from zyra.ui.widgets import IconBadge
-
-            layout.addWidget(IconBadge("ok", "success", 36))
-            text = label("Todo en orden. Nada urgente por ahora.")
-            text.setStyleSheet(f"font-weight:700; color:{SUCCESS};")
-            layout.addWidget(text, 1)
-            self.alerts_layout.addWidget(ok)
-            return
-
-        for alert in data.alerts[:5]:
-            row = AlertRow(alert.title, alert.detail, alert.severity, alert.target, alert.action_label)
-            row.action.connect(self.navigate_requested.emit)
-            self.alerts_layout.addWidget(row)
+        alerts = list(data.alerts)
+        if data.register_open:
+            alerts.append(dashboard_service.Alert("caja_abierta", "bueno", "Caja abierta",
+                                                 "Se puede cobrar en el turno actual.", "Caja", "Ver caja"))
+        elif not alerts:
+            alerts.append(dashboard_service.Alert("sin_alertas", "bueno", "Sin pendientes detectados",
+                                                 "Los controles revisados no muestran alertas."))
+        self.alert_list.set_alerts(alerts)
 
     def _render_top(self, data: DashboardData) -> None:
         productos = data.top_products
+        selected_id = self.cmb_product.currentData()
+        selected_row = self.tbl_top.currentRow()
+        selected_item = self.tbl_top.item(selected_row, 0)
+        selected_table_id = selected_item.data(Qt.UserRole) if selected_item else None
+        scroll = self.tbl_top.verticalScrollBar().value()
+        self.tbl_top.setColumnHidden(3, data.profit is None)
+        self.lbl_product_period.setText(
+            f"{data.window.label}: {data.window.start:%d/%m/%Y %H:%M} — {data.window.end:%d/%m/%Y %H:%M} · "
+            f"Stock consultado: {data.stock_as_of:%d/%m/%Y %H:%M}" if data.stock_as_of else data.window.label)
         self.tbl_top.setVisible(bool(productos))
         self.empty_top.setVisible(not productos)
         self.tbl_top.setRowCount(len(productos))
         for row, producto in enumerate(productos):
             nombre = cell(producto.name, bold=row == 0)
+            nombre.setData(Qt.UserRole, producto.product_id)
+            nombre.setToolTip(producto.name + (" · Inactivo" if not producto.active else ""))
             self.tbl_top.setItem(row, 0, nombre)
-            self.tbl_top.setItem(row, 1, cell(fmt_qty(producto.units), align=ALIGN_RIGHT))
+            unit = "pzas" if producto.unit == "PIEZA" else "granel"
+            self.tbl_top.setItem(row, 1, cell(f"{fmt_qty(producto.units)} {unit}", align=ALIGN_RIGHT))
             revenue = money_cell(producto.revenue, bold=True)
             if producto.profit is not None:
                 revenue.setToolTip(f"Utilidad: {fmt_money(producto.profit)}")
             self.tbl_top.setItem(row, 2, revenue)
+            self.tbl_top.setItem(row, 3, money_cell(producto.profit) if producto.profit is not None else cell(""))
+            self.tbl_top.setItem(row, 4, cell(f"{fmt_qty(producto.stock)} {unit}", align=ALIGN_RIGHT))
+            if producto.product_id == selected_table_id:
+                self.tbl_top.setCurrentCell(row, 0)
+        self.tbl_top.verticalScrollBar().setValue(scroll)
+        self.cmb_product.blockSignals(True)
+        self.cmb_product.clear()
+        for producto in productos:
+            self.cmb_product.addItem(producto.name, producto.product_id)
+        index = self.cmb_product.findData(selected_id)
+        self.cmb_product.setCurrentIndex(max(0, index) if productos else -1)
+        self.cmb_product.blockSignals(False)
+        self.cmb_product.setEnabled(bool(productos))
+        self._render_product_evolution()
+        units = {}
+        for producto in productos:
+            units[producto.unit] = units.get(producto.unit, 0) + producto.units
+        quantities = " · ".join(f"{fmt_qty(value)} {'pzas' if unit == 'PIEZA' else 'granel'}" for unit, value in sorted(units.items()))
+        text = f"Ranking: {len(productos)} productos · {quantities} · ingresos {fmt_money(sum(p.revenue for p in productos))}"
+        if data.profit is not None:
+            text += f" · utilidad estimada {fmt_money(sum(p.profit or 0 for p in productos))}"
+        self.lbl_product_totals.setText(text + ". Subconjunto del período; stock actual, no histórico.")
+        self.lbl_product_totals.setVisible(bool(productos))
+
+    def _render_product_evolution(self, *_args) -> None:
+        selected_id = self.cmb_product.currentData()
+        products = self._data.top_products if self._data else []
+        product = next((p for p in products if p.product_id == selected_id), None)
+        self.cmb_product.setToolTip(product.name if product else "Sin productos")
+        points = product.evolution if product else []
+        draw_bars(self.product_canvas, [p.label for p in points],
+                  [p.value for p in points], [p.is_current for p in points])
 
     def _render_shares(self, data: DashboardData) -> None:
+        self.category_donut.set_categories(data.categories)
         clear_layout(self.categories_layout)
         if not data.categories:
             self.categories_layout.addWidget(label("Sin ventas en este período.", role="caption"))
@@ -427,16 +636,38 @@ class DashboardView(BaseView):
 
     # ── Responsive ───────────────────────────────────────────────────────
 
+    def _update_recent_columns(self) -> None:
+        for column in (2, 4):
+            self.tbl_recent.setColumnHidden(column, self.width() < 1250)
+
     def on_breakpoint_changed(self, breakpoint: Breakpoint, previous: Breakpoint | None) -> None:
         padding = breakpoint.content_padding
-        self._root.setContentsMargins(padding, SPACE[5], padding, padding)
+        self._root.setContentsMargins(padding, SPACE[4], padding, padding)
 
     def resizeEvent(self, event):  # noqa: N802 - API de Qt
         super().resizeEvent(event)
+        if hasattr(self, "tbl_recent"):
+            self._update_recent_columns()
         # Las columnas de KPIs dependen del ancho del contenido: se recalculan
         # sólo cuando cruzan el umbral, no en cada píxel.
-        columns = 4 if self.width() >= 980 else 2
+        columns = 4 if self.width() >= 800 else 2
         if self._data is not None and columns != getattr(self, "_kpi_columns", None):
             self._kpi_columns = columns
             self._render_kpis(self._data)
 
+
+
+def _page(layout) -> QWidget:
+    """Envuelve un layout para poder meterlo como pestaña."""
+    page = QWidget()
+    wrapper = QVBoxLayout(page)
+    wrapper.setContentsMargins(0, SPACE[3], 0, 0)
+    wrapper.addLayout(layout)
+    return page
+
+
+def _sin_comparacion(data) -> str:
+    """Por qué no hay porcentaje de crecimiento, dicho para quien no sabe de bases de datos."""
+    if not data.comparable:
+        return "sin registro completo del período anterior"
+    return "sin ventas en el período anterior"

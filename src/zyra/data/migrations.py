@@ -49,6 +49,12 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.schema import CreateIndex
 
 from zyra.data.base import Base
+from zyra.data.money_migration import (
+    SCHEMA_VERSION_MONEY_CENTS,
+    convert_to_cents,
+    needs_conversion,
+    set_schema_version,
+)
 
 
 @dataclass
@@ -65,13 +71,15 @@ class SchemaReport:
     #: migrar: no hay datos que arriesgar ni nada que respaldar, y el mensaje
     #: que ve el usuario debe ser distinto.
     initial_creation: bool = False
+    #: Valores de dinero/cantidad pasados de REAL (pesos) a enteros (centavos/milésimas) al subir una base v1 a v2.
+    money_converted: int = 0
 
     @property
     def changed(self) -> bool:
         """¿Se alteró una base que ya tenía datos?"""
         if self.initial_creation:
             return False
-        return bool(self.created_tables or self.added_columns or self.created_indexes)
+        return bool(self.created_tables or self.added_columns or self.created_indexes or self.money_converted)
 
     def summary(self) -> str:
         if self.initial_creation:
@@ -85,6 +93,8 @@ class SchemaReport:
             partes.append(f"{len(self.added_columns)} columna(s)")
         if self.created_indexes:
             partes.append(f"{len(self.created_indexes)} índice(s)")
+        if self.money_converted:
+            partes.append(f"dinero a centavos ({self.money_converted} valores)")
         return "Esquema actualizado: " + ", ".join(partes) + "."
 
 
@@ -97,13 +107,15 @@ def sync_schema(engine: Engine, backup: bool = True) -> SchemaReport:
     # Base vacía: se crea el esquema y se acabó. No hay datos que arriesgar.
     if not existing_tables:
         Base.metadata.create_all(engine)
+        set_schema_version(engine, SCHEMA_VERSION_MONEY_CENTS)  # una base nueva nace con el dinero en centavos
         report.initial_creation = True
         report.created_tables = sorted(t.name for t in Base.metadata.sorted_tables)
         logger.info(report.summary())
         return report
 
     pending = _plan(inspector, existing_tables)
-    if not pending["tables"] and not pending["columns"] and not pending["indexes"]:
+    convert_money = needs_conversion(engine)  # base v1: dinero en REAL, hay que pasarlo a centavos (una vez)
+    if not pending["tables"] and not pending["columns"] and not pending["indexes"] and not convert_money:
         return report
 
     # Copia antes de tocar nada. Si el ALTER falla a media, el archivo previo
@@ -129,12 +141,17 @@ def sync_schema(engine: Engine, backup: bool = True) -> SchemaReport:
             report.added_columns.append(f"{table.name}.{column.name}")
             logger.info(f"Columna agregada: {table.name}.{column.name}")
 
+        _backfill_new_columns(connection, report.added_columns)
+
         for index in pending["indexes"]:
             try:
                 connection.execute(CreateIndex(index, if_not_exists=True))
                 report.created_indexes.append(index.name)
             except Exception as exc:  # un índice es optimización, no corrección
                 logger.warning(f"No se pudo crear el índice {index.name}: {exc}")
+
+    if convert_money:  # después de la estructura: las columnas nuevas ya existen. Una transacción: todo o nada.
+        report.money_converted = convert_to_cents(engine).converted_values
 
     report.needs_attention.extend(_detect_unhandled(inspector, existing_tables))
 
@@ -204,6 +221,42 @@ def _add_column_ddl(engine: Engine, table, column) -> str | None:
     # lo contrario: es la única forma de no romper las filas existentes.
 
     return " ".join(pieces)
+
+
+def _has_column(connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in connection.execute(text(f'PRAGMA table_info("{table}")')).fetchall())
+
+
+def _backfill_new_columns(connection, added: list[str] | None = None) -> None:
+    """Llena lo que una columna nueva no puede traer por omisión en las filas que ya existían.
+
+    Se decide por el ESTADO de los datos, no por lo que se acaba de agregar (`added` ya no se usa): si una migración
+    anterior alcanzó a crear las columnas pero se interrumpió antes de rellenarlas, el reintento las encuentra ya
+    existentes y aun así las rellena. Cada paso solo toca filas que todavía no tienen el dato, así que repetirlo no hace nada.
+
+    * `sales.folio`: las ventas viejas toman su número en orden cronológico (el id crece con el tiempo).
+    * `sale_items.code` / `sale_items.name`: el snapshot de la línea se reconstruye desde el producto, que es lo único
+      que se sabe de una venta anterior. Desde ahora se guarda al vender.
+    * `sale_items.list_price`: las líneas anteriores no tuvieron descuento; su precio de lista es el que cobraron.
+    * `stock_entries.reason`: el motivo por defecto de su tipo de movimiento.
+    """
+    if _has_column(connection, "sales", "folio"):
+        connection.execute(text("UPDATE sales SET folio = id WHERE folio IS NULL"))
+    if _has_column(connection, "stock_entries", "reason"):
+        for move, reason in (("compra", "compra"), ("ajuste", "conteo"), ("merma", "otro"), ("devolucion", "cliente")):
+            connection.execute(
+                text("UPDATE stock_entries SET reason = :r WHERE reason IS NULL AND move_type = :m"), {"r": reason, "m": move}
+            )
+        connection.execute(text("UPDATE stock_entries SET reason = 'otro' WHERE reason IS NULL"))
+    if _has_column(connection, "sale_items", "list_price"):
+        connection.execute(text("UPDATE sale_items SET list_price = unit_price WHERE list_price IS NULL"))
+    if _has_column(connection, "sale_items", "name") and _has_column(connection, "sale_items", "code"):
+        connection.execute(text(
+            "UPDATE sale_items SET "
+            "code = COALESCE((SELECT barcode FROM products WHERE products.id = sale_items.product_id), code, ''), "
+            "name = COALESCE((SELECT name FROM products WHERE products.id = sale_items.product_id), name, '') "
+            "WHERE COALESCE(name, '') = ''"
+        ))
 
 
 def _default_literal(column) -> str | None:

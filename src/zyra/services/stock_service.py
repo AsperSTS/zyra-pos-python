@@ -21,10 +21,12 @@ por la mercancía vieja.
 from __future__ import annotations
 
 import datetime as _dt
+import math
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from loguru import logger
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import Session, joinedload
 
 from zyra.core.serialization import Serializable
 from zyra.core.text import clean, upper
@@ -34,6 +36,9 @@ from zyra.data.models.stock import (
     MOVE_ADJUST,
     MOVE_LABELS,
     MOVE_LOSS,
+    MOVE_REASONS,
+    MOVE_RETURN,
+    REASON_LABELS,
     MOVE_PURCHASE,
     PRICE_ALL,
     PRICE_KEEP,
@@ -61,6 +66,11 @@ class StockEntryRow(Serializable):
     user_name: str
     supplier: str
     notes: str
+    reason: str = ""
+
+    @property
+    def reason_label(self) -> str:
+        return REASON_LABELS.get(self.reason, self.reason or "—")
 
     @property
     def total_cost(self) -> float:
@@ -99,6 +109,7 @@ def register_entry(
     supplier: str = "",
     invoice: str = "",
     notes: str = "",
+    reason: str | None = None,
 ) -> StockEntryRow:
     """Registra una entrada (o salida, con cantidad negativa) de inventario.
 
@@ -107,19 +118,28 @@ def register_entry(
     """
     session_user = auth_service.require("entrada_stock")
 
-    if quantity == 0:
-        raise StockError("La cantidad no puede ser cero.")
-    if move_type == MOVE_PURCHASE and quantity < 0:
-        raise StockError("Una compra no puede tener cantidad negativa.")
+    if not math.isfinite(quantity) or quantity == 0:
+        raise StockError("La cantidad debe ser un número válido distinto de cero.")
+    if unit_cost is not None and (not math.isfinite(unit_cost) or unit_cost < 0):
+        raise StockError("El costo debe ser un número válido mayor o igual a cero.")
+    if move_type not in MOVE_LABELS:
+        raise StockError("El tipo de movimiento no está reconocido.")
+    # Una sola convención de signo: compra y devolución SUMAN, merma RESTA, ajuste va con el signo de la diferencia.
+    if move_type in (MOVE_PURCHASE, MOVE_RETURN) and quantity < 0:
+        raise StockError("Una compra o una devolución no puede tener cantidad negativa.")
     if move_type == MOVE_LOSS and quantity > 0:
         quantity = -quantity  # una merma siempre resta
+    allowed = MOVE_REASONS[move_type]
+    reason = allowed[0] if reason is None else reason
+    if reason not in allowed:
+        raise StockError("El motivo no corresponde a este tipo de movimiento.")
 
     if price_strategy != PRICE_KEEP:
         auth_service.require("cambiar_precio")
-        if new_sale_price is None or new_sale_price <= 0:
+        if new_sale_price is None or not math.isfinite(new_sale_price) or new_sale_price <= 0:
             raise StockError("Falta el precio de venta nuevo.")
 
-    with session_scope() as db:
+    with session_scope(write=True) as db:
         product = db.get(Product, product_id)
         if product is None:
             raise StockError("El producto ya no existe.")
@@ -128,10 +148,10 @@ def register_entry(
         after = before + quantity
         if after < 0:
             raise StockError(
-                f"No puedes descontar {abs(quantity):g}: sólo hay {before:g} en stock."
+                f"No es posible descontar {abs(quantity):g}: sólo hay {before:g} en existencia."
             )
 
-        cost = unit_cost if unit_cost is not None else (product.cost_price or 0.0)
+        cost = unit_cost if unit_cost is not None else product.cost_price  # None = costo desconocido
 
         entry = StockEntry(
             product_id=product_id,
@@ -144,6 +164,7 @@ def register_entry(
             supplier=upper(supplier),
             invoice=upper(invoice),
             notes=clean(notes),
+            reason=reason,
         )
         db.add(entry)
 
@@ -221,13 +242,15 @@ def _apply_price_strategy(
     )
 
 
-def apply_pending_price_changes() -> int:
+def apply_pending_price_changes(db: Session | None = None) -> int:
     """Activa los precios que estaban esperando a que se agotara el stock viejo.
 
-    Se llama después de cada venta. Devuelve cuántos productos cambiaron.
+    Durante una venta reutiliza su sesión: el precio y la venta se confirman
+    juntos. Fuera de ella abre una transacción propia.
     """
     changed = 0
-    with session_scope() as db:
+    scope = session_scope() if db is None else nullcontext(db)
+    with scope as db:
         pending = (
             db.query(Product)
             .filter(
@@ -311,7 +334,7 @@ def cancel_pending_price(product_id: int) -> None:
         product.next_price_at_stock = None
 
 
-def adjust_stock(product_id: int, counted: float, notes: str = "") -> StockEntryRow:
+def adjust_stock(product_id: int, counted: float, notes: str = "", reason: str | None = None) -> StockEntryRow:
     """Ajuste por conteo físico: se indica lo que hay, no la diferencia."""
     auth_service.require("entrada_stock")
     with session_scope() as db:
@@ -328,6 +351,7 @@ def adjust_stock(product_id: int, counted: float, notes: str = "") -> StockEntry
         difference,
         move_type=MOVE_ADJUST,
         notes=notes or f"Conteo físico: {counted:g}",
+        reason=reason,
     )
 
 
@@ -406,4 +430,5 @@ def _entry_row(entry: StockEntry, product_name: str, user_name: str) -> StockEnt
         user_name=user_name,
         supplier=entry.supplier or "",
         notes=entry.notes or "",
+        reason=entry.reason or "",
     )

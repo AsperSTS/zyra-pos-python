@@ -7,10 +7,11 @@ para que la migración no pierda teléfonos ni saldos históricos.
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, Integer, String
 from sqlalchemy.orm import relationship
 
 from zyra.data.base import Base, utcnow
+from zyra.data.types import Money
 
 
 class Customer(Base):
@@ -21,7 +22,7 @@ class Customer(Base):
     phone = Column(String, default="")
     email = Column(String, default="")
     notes = Column(String, default="")
-    credit_limit = Column(Float, default=0.0)
+    credit_limit = Column(Money, default=0.0)
     active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
     external_id = Column(String, index=True, nullable=True)

@@ -16,16 +16,19 @@ from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
     QHBoxLayout,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
-from zyra.config.theme import ACCENT_500, SPACE, SUCCESS
+from zyra.config.theme import DANGER, SPACE, SUCCESS
 from zyra.core.formatting import fmt_money
 from zyra.data.models.loans import FREQ_BIWEEKLY
 from zyra.services import loans_service
 from zyra.services.loans_service import LoanError
-from zyra.ui.helpers import cell, error, label, money_cell, warn
+from zyra.ui.helpers import cell, centered, error, label, money_cell, warn
 from zyra.ui.widgets import (
+    Badge,
     Card,
     FormInput,
     MoneyInput,
@@ -44,7 +47,7 @@ class CreditDialog(QDialog):
         super().__init__(parent)
         self.created_id: int | None = None
         self.setWindowTitle("Nuevo crédito a plazos")
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(780)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
@@ -54,7 +57,7 @@ class CreditDialog(QDialog):
         layout.addWidget(
             label(
                 "Para un artículo que se paga en abonos con fecha. "
-                "Para un fiado normal usa 'Anotar fiado'.",
+                "Para un fiado normal use 'Anotar fiado'.",
                 role="subtitle",
             )
         )
@@ -79,14 +82,18 @@ class CreditDialog(QDialog):
         self._update_preview()
         self.inp_customer.setFocus()
 
-    def _build_form(self) -> QFormLayout:
+    def _build_form(self) -> QVBoxLayout:
         form = QFormLayout()
         form.setSpacing(SPACE[3])
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        plan = QFormLayout()
+        plan.setSpacing(SPACE[3])
+        plan.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         self.inp_customer = UpperLineEdit("NOMBRE DEL CLIENTE")
-        self.inp_phone = FormInput("Teléfono (para recordarle)")
-        self.inp_item = UpperLineEdit("EJ: TELÉFONO SAMSUNG A15")
+        self.inp_phone = FormInput("Opcional")
+        self.inp_phone.setToolTip("Para recordarle cuando le toque pagar")
+        self.inp_item = UpperLineEdit("EJ: TELÉFONO")
         self.inp_total = MoneyInput()
         self.inp_down = MoneyInput(0.0)
 
@@ -114,17 +121,26 @@ class CreditDialog(QDialog):
         form.addRow("Qué se llevó:", self.inp_item)
         form.addRow("Precio total *:", self.inp_total)
         form.addRow("Enganche:", self.inp_down)
-        form.addRow("Número de pagos:", self.cmb_count)
-        form.addRow("Cada cuándo:", self.cmb_frequency)
-        form.addRow("Primer pago:", self.date_first)
-        form.addRow("Nota:", self.inp_notes)
+        plan.addRow("Número de pagos:", self.cmb_count)
+        plan.addRow("Cada cuándo:", self.cmb_frequency)
+        plan.addRow("Primer pago:", self.date_first)
+        plan.addRow("Nota:", self.inp_notes)
 
         for widget in (self.inp_total, self.inp_down):
             widget.textChanged.connect(self._update_preview)
         self.cmb_count.currentIndexChanged.connect(self._update_preview)
         self.cmb_frequency.currentIndexChanged.connect(self._update_preview)
         self.date_first.dateChanged.connect(self._update_preview)
-        return form
+        self.tabs = QTabWidget()
+        for title, fields in (("Cliente y artículo", form), ("Plan de pagos", plan)):
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            page_layout.addLayout(fields)
+            page_layout.addStretch()
+            self.tabs.addTab(page, title)
+        column = QVBoxLayout()
+        column.addWidget(self.tabs)
+        return column
 
     def _build_preview(self) -> Card:
         card = Card()
@@ -140,6 +156,11 @@ class CreditDialog(QDialog):
         self.tbl_preview = StyledTable(
             ["PAGO", "VENCE", "MONTO"], stretch_column=1, numeric_columns=(2,)
         )
+        # Anchos fijos para # y monto: la fecha se llevaba el resto y aun así
+        # salía "23..." con la tarjeta angosta.
+        self.tbl_preview.fix_column_width(0, 72)
+        self.tbl_preview.fix_column_width(2, 110)
+        card.setMinimumWidth(320)
         layout.addWidget(self.tbl_preview)
         return card
 
@@ -165,7 +186,7 @@ class CreditDialog(QDialog):
             self.tbl_preview.setItem(row, 2, money_cell(pago.amount))
 
         if not calendario:
-            self.lbl_summary.setText("Escribe el precio para ver el calendario.")
+            self.lbl_summary.setText("Escriba el precio para ver el calendario.")
             return
 
         financiado = total - down
@@ -175,17 +196,19 @@ class CreditDialog(QDialog):
             + (f" (enganche {fmt_money(down)})" if down else "")
             + f"\nÚltimo pago: {calendario[-1].due_date:%d/%m/%Y}"
         )
-        self.lbl_summary.setStyleSheet(f"color:{SUCCESS}; font-weight:600;")
+        self.lbl_summary.setStyleSheet(f"color:{SUCCESS};")
 
     # ── Guardar ──────────────────────────────────────────────────────────
 
     def _save(self) -> None:
         if not self.inp_customer.text().strip():
-            warn(self, "Falta el cliente", "¿A quién se le da el crédito?")
+            self.tabs.setCurrentIndex(0)
+            warn(self, "Falta el cliente", "Cliente que recibe el crédito")
             self.inp_customer.setFocus()
             return
         if self.inp_total.value() <= 0:
-            warn(self, "Falta el precio", "Escribe el precio total del artículo.")
+            self.tabs.setCurrentIndex(0)
+            warn(self, "Falta el precio", "Escriba el precio total del artículo.")
             self.inp_total.setFocus()
             return
 
@@ -221,7 +244,7 @@ class ScheduleDialog(QDialog):
         super().__init__(parent)
         self.loan = loans_service.get_loan(loan_id)
         self.setWindowTitle("Detalle del crédito")
-        self.setMinimumWidth(640)
+        self.setMinimumSize(680, 560)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
@@ -231,7 +254,9 @@ class ScheduleDialog(QDialog):
             layout.addWidget(label("El crédito ya no existe.", tone="danger"))
             return
 
-        layout.addWidget(label(self.loan.customer_name, role="title"))
+        heading = label(self.loan.customer_name, role="title")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
         detalle = [self.loan.term_label]
         if self.loan.item_description:
             detalle.insert(0, self.loan.item_description)
@@ -243,31 +268,43 @@ class ScheduleDialog(QDialog):
             f"Debe {fmt_money(self.loan.pending)} de {fmt_money(self.loan.amount)}"
             + (f" · {self.loan.progress_label}" if self.loan.progress_label else "")
         )
-        resumen.setStyleSheet(f"font-size:16px; font-weight:700; color:{ACCENT_500};")
+        # Rojo si todavía debe, verde si ya liquidó: antes todo salía verde y
+        # "Debe $1,200" se leía como buena noticia.
+        color = SUCCESS if self.loan.pending <= 0.005 else DANGER
+        resumen.setStyleSheet(f"font-size:16px; font-weight:600; color:{color};")
         layout.addWidget(resumen)
 
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
+
         if self.loan.installments:
-            layout.addWidget(label("Calendario de pagos", role="section"))
             tabla = StyledTable(
                 ["PAGO", "VENCE", "MONTO", "ABONADO", "ESTADO"],
                 stretch_column=1,
                 numeric_columns=(2, 3),
             )
             tabla.setRowCount(len(self.loan.installments))
+            tabla.set_touch_mode(True)
+            tabla.fix_column_width(4, 200)
             for row, pago in enumerate(self.loan.installments):
-                estado = pago.status.upper()
-                if not pago.is_paid and pago.days_overdue:
-                    estado = f"VENCIDO {pago.days_overdue}D"
+                if pago.is_paid:
+                    estado, tono = "Pagado", "success"
+                elif pago.days_overdue:
+                    dias = pago.days_overdue
+                    estado, tono = f"Atrasado {dias} día{'s' if dias != 1 else ''}", "danger"
+                elif pago.paid_amount:
+                    estado, tono = "Pagado en parte", "warning"
+                else:
+                    estado, tono = "Pendiente", "neutral"
                 tabla.setItem(row, 0, cell(str(pago.number)))
                 tabla.setItem(row, 1, cell(f"{pago.due_date:%d/%m/%Y}"))
                 tabla.setItem(row, 2, money_cell(pago.amount))
                 tabla.setItem(row, 3, money_cell(pago.paid_amount))
-                tabla.setItem(row, 4, cell(estado))
-            layout.addWidget(tabla)
+                tabla.setCellWidget(row, 4, centered(Badge(estado, tono), align_left=True))
+            self.tabs.addTab(tabla, "Calendario de pagos")
 
         historial = loans_service.payment_history(loan_id)
         if historial:
-            layout.addWidget(label("Abonos recibidos", role="section"))
             tabla_abonos = StyledTable(
                 ["FECHA", "MONTO", "QUIÉN", "NOTA"], stretch_column=3,
                 numeric_columns=(1,),
@@ -278,8 +315,9 @@ class ScheduleDialog(QDialog):
                 tabla_abonos.setItem(row, 1, money_cell(abono.amount))
                 tabla_abonos.setItem(row, 2, cell(abono.user_name))
                 tabla_abonos.setItem(row, 3, cell(abono.notes))
-            tabla_abonos.setMaximumHeight(170)
-            layout.addWidget(tabla_abonos)
+            self.tabs.addTab(tabla_abonos, "Abonos recibidos")
+        else:
+            self.tabs.addTab(label("Todavía no hay abonos registrados.", role="subtitle"), "Abonos recibidos")
 
         buttons = QHBoxLayout()
         buttons.addStretch()

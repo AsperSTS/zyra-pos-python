@@ -10,9 +10,10 @@ import random
 from dataclasses import dataclass, field
 
 from loguru import logger
-from sqlalchemy import or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Query, joinedload, selectinload
 
+from zyra.core.money import line_pesos, sum_pesos
 from zyra.core.serialization import Serializable
 from zyra.core.text import normalize_barcode, search_key, upper
 from zyra.data.database import session_scope
@@ -60,13 +61,18 @@ class ProductRow(Serializable):
     next_sale_price: float | None = None
     next_price_at_stock: float | None = None
     extra_barcodes: tuple[str, ...] = field(default_factory=tuple)
+    #: False = no se conoce el costo (`cost_price` vale 0.0 sólo para mostrarlo; no es un costo real).
+    cost_known: bool = True
 
     @property
     def display_code(self) -> str:
         return self.internal_code or self.barcode
 
     @property
-    def margin_pct(self) -> float:
+    def margin_pct(self) -> float | None:
+        """Margen sobre el precio; `None` si no se conoce el costo."""
+        if not self.cost_known:
+            return None
         if not self.sale_price:
             return 0.0
         return (self.sale_price - self.cost_price) / self.sale_price * 100
@@ -111,7 +117,8 @@ def _to_row(product: Product) -> ProductRow:
         code_type=product.code_type or CODE_BARCODE,
         name=product.name,
         description=product.description or "",
-        cost_price=product.cost_price or 0.0,
+        cost_price=product.cost_price or 0.0,  # para mostrar; `cost_known` dice si es real o desconocido
+        cost_known=product.cost_price is not None,
         sale_price=product.sale_price or 0.0,
         stock=product.stock or 0.0,
         stock_min=product.stock_min or 0.0,
@@ -126,6 +133,160 @@ def _to_row(product: Product) -> ProductRow:
 
 
 # ── Búsqueda ─────────────────────────────────────────────────────────────
+
+
+def last_known_cost(name: str) -> float | None:
+    """Último costo conocido de un artículo, por nombre. Sirve para sugerirlo al volver a venderlo o comprarlo.
+
+    Primero busca un producto de catálogo con ese nombre y costo; si no hay, la última línea de venta con ese nombre y costo
+    (un producto común que ya se vendió antes). `None` si nunca se supo.
+    """
+    from zyra.data.models import Sale, SaleItem
+
+    key = search_key(name)
+    if not key:
+        return None
+    with session_scope() as db:
+        cost = (
+            db.query(Product.cost_price)
+            .filter(Product.search_name == key, Product.cost_price.isnot(None), Product.cost_price > 0)
+            .order_by(Product.id.desc())
+            .limit(1)
+            .scalar()
+        )
+        if cost is None:
+            cost = (
+                db.query(SaleItem.unit_cost)
+                .join(Sale, SaleItem.sale_id == Sale.id)
+                .filter(func.upper(SaleItem.name) == upper(name), SaleItem.unit_cost.isnot(None), SaleItem.unit_cost > 0)
+                .order_by(SaleItem.id.desc())
+                .limit(1)
+                .scalar()
+            )
+    return None if cost is None else float(cost)
+
+
+@dataclass(frozen=True)
+class SaleHistory(Serializable):
+    """Lo que ya se sabe de algo por cómo se ha vendido: así el producto común APRENDE de las ventas anteriores."""
+
+    name: str
+    times_sold: int  # líneas vendidas con ese nombre
+    unregistered: int  # de ellas, las que no tienen producto de catálogo (producto común, o los datos de Eleventa)
+    last_price: float
+    last_cost: float | None  # None = nunca se supo el costo
+
+
+#: Cuántas veces se vende algo sin registrar antes de proponer hacerlo producto.
+PROMOTE_AFTER = 3
+
+
+def sale_history(name: str) -> SaleHistory | None:
+    """Último precio y costo con que se vendió algo con ese nombre, o `None` si nunca se ha vendido.
+
+    La coincidencia por nombre ignora mayúsculas (las letras con acento o la Ñ se comparan tal cual).
+    """
+    from zyra.data.models import Sale, SaleItem
+
+    key = upper(name)
+    if not key:
+        return None
+    with session_scope() as db:
+        match = func.upper(SaleItem.name) == key
+        lines = db.query(func.count(SaleItem.id), func.count(case((SaleItem.product_id.is_(None), 1)))).join(
+            Sale, SaleItem.sale_id == Sale.id).filter(match).one()
+        if not lines[0]:
+            return None
+        last = (
+            db.query(SaleItem.list_price, SaleItem.unit_price)
+            .join(Sale, SaleItem.sale_id == Sale.id)
+            .filter(match)
+            .order_by(Sale.date.desc(), SaleItem.id.desc())
+            .first()
+        )
+        known = (
+            db.query(SaleItem.unit_cost)
+            .join(Sale, SaleItem.sale_id == Sale.id)
+            .filter(match, SaleItem.unit_cost.isnot(None), SaleItem.unit_cost > 0)
+            .order_by(Sale.date.desc(), SaleItem.id.desc())
+            .limit(1)
+            .scalar()
+        )
+    # El precio de lista, no el ya descontado: un descuento de un día no debe volverse el precio del producto.
+    return SaleHistory(key, int(lines[0]), int(lines[1] or 0), float(last[0] or last[1]), None if known is None else float(known))
+
+
+@dataclass(frozen=True)
+class PromotionCandidate(Serializable):
+    name: str
+    times_sold: int
+    last_price: float
+    last_cost: float | None
+
+
+def promotion_candidates(min_count: int = PROMOTE_AFTER, limit: int = 50) -> list[PromotionCandidate]:
+    """Lo que se vende seguido sin estar registrado: candidatos a "¿lo hago producto?", de más a menos vendido."""
+    from zyra.data.models import SaleItem
+
+    with session_scope() as db:
+        rows = (
+            db.query(SaleItem.name, func.count(SaleItem.id))
+            .filter(SaleItem.product_id.is_(None), SaleItem.name != "")
+            .group_by(SaleItem.name)
+            .all()
+        )
+        registered = {row[0] for row in db.query(Product.name).all()}
+    counts: dict[str, int] = {}
+    for name, count in rows:
+        counts[upper(name)] = counts.get(upper(name), 0) + int(count)  # "Bolsa" y "BOLSA" son lo mismo
+    names = [n for n, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])) if c >= min_count and n not in registered]
+    result = []
+    for name in names[:limit]:
+        history = sale_history(name)
+        if history is not None:
+            result.append(PromotionCandidate(name, counts[name], history.last_price, history.last_cost))
+    return result
+
+
+def _link_history(session, product: Product) -> int:
+    """Las ventas anteriores de algo sin producto pasan a ser de este producto. El nombre y código vendidos no cambian."""
+    from zyra.data.models import SaleItem
+
+    return (
+        session.query(SaleItem)
+        .filter(SaleItem.product_id.is_(None), func.upper(SaleItem.name) == product.name)
+        .update({SaleItem.product_id: product.id}, synchronize_session=False)
+    )
+
+
+def promote_to_product(name: str, sale_price: float | None = None, cost_price: float | None = None) -> ProductRow:
+    """"¿Lo hago producto?": crea el producto con lo aprendido de sus ventas y le junta su historial.
+
+    Entra con existencia 0 (no se sabe cuánto queda); el precio y el costo son los últimos con que se vendió, salvo
+    que se indiquen.
+    """
+    auth_service.require("alta_rapida_producto")
+    history = sale_history(name)
+    if history is None:
+        raise CatalogError("Eso nunca se ha vendido: no hay nada que aprender.")
+    name = history.name
+    price = sale_price if sale_price is not None else history.last_price
+    cost = cost_price if cost_price is not None else history.last_cost
+    if price <= 0:
+        raise CatalogError("El precio de venta debe ser mayor a cero.")
+    code = next_internal_code()
+    with session_scope(write=True) as session:
+        if session.query(Product.id).filter(Product.name == name).first():
+            raise CatalogError(f"Ya existe un producto llamado {name}.")
+        product = Product(
+            barcode=code, internal_code=code, code_type=CODE_INTERNAL, name=name, search_name=search_key(name),
+            sale_price=price, cost_price=cost, stock=0.0, stock_min=0, created_by_id=auth_service.current_user_id(),
+        )
+        session.add(product)
+        session.flush()
+        linked = _link_history(session, product)
+        logger.info(f"Producto común promovido: {name} → código {code} ({linked} ventas anteriores)")
+        return _to_row(product)
 
 
 def find_by_code(code: str) -> ProductRow | None:
@@ -319,11 +480,17 @@ def quick_create(
     name: str,
     sale_price: float,
     category_id: int | None = None,
-    cost_price: float = 0.0,
+    cost_price: float | None = None,
     stock: float = 1.0,
     require_cost: bool = True,
+    barcode: str = "",
 ) -> ProductRow:
     """Alta en plena venta de algo que llegó sin código — el *producto común*.
+
+    Si viene `barcode` (se escaneó algo que no estaba registrado), se guarda
+    **ese** código en vez de inventar uno interno. Antes se tiraba: el
+    producto quedaba con un código de 4 dígitos y al escanearlo la siguiente
+    vez la app volvía a decir "no está registrado".
 
     Es el caso del cliente parado en el mostrador con un comal: hay que
     cobrarlo ya. Se pide lo mínimo, se le asigna un código interno solo, y se
@@ -344,21 +511,27 @@ def quick_create(
         raise CatalogError("El nombre es obligatorio.")
     if sale_price <= 0:
         raise CatalogError("El precio de venta debe ser mayor a cero.")
-    if require_cost and cost_price <= 0:
+    if require_cost and (cost_price is None or cost_price <= 0):
         raise CatalogError(
-            "Falta en cuánto lo compraste. Sin el costo, la app reportaría "
-            "toda la venta como ganancia y tus números saldrían inflados."
+            "Falta el costo. Sin él, la utilidad se reportaría como el precio completo de venta "
+            "y las cifras del negocio quedarían infladas."
         )
-    if cost_price > sale_price:
+    if cost_price is not None and cost_price > sale_price:
         raise CatalogError(
-            f"Lo compraste en {cost_price:.2f} y lo venderías en "
-            f"{sale_price:.2f}: perderías dinero en cada pieza. Revísalo."
+            f"El costo ({cost_price:.2f}) es mayor que el precio de venta "
+            f"({sale_price:.2f}): cada pieza se vendería con pérdida. Revise los datos."
         )
     if stock <= 0:
-        raise CatalogError("Las unidades deben ser al menos 1.")
+        raise CatalogError("Las unidades deben ser mayores que cero.")
 
-    code = next_internal_code()
+    barcode = normalize_barcode(barcode or "")
+    code = barcode or next_internal_code()
     with session_scope() as session:
+        if barcode and (
+            session.query(Product.id).filter(Product.barcode == barcode).first()
+            or session.query(ProductBarcode.id).filter(ProductBarcode.barcode == barcode).first()
+        ):
+            raise CatalogError(f"El código {barcode} ya es de otro producto.")
         existing = (
             session.query(Product).filter(Product.name == name).first()
         )
@@ -370,8 +543,8 @@ def quick_create(
 
         product = Product(
             barcode=code,
-            internal_code=code,
-            code_type=CODE_INTERNAL,
+            internal_code=None if barcode else code,
+            code_type=CODE_BARCODE if barcode else CODE_INTERNAL,
             name=name,
             search_name=search_key(name),
             sale_price=sale_price,
@@ -383,6 +556,7 @@ def quick_create(
         )
         session.add(product)
         session.flush()
+        _link_history(session, product)  # si ya se había vendido sin registrar, su historial se junta con el producto
         logger.info(f"Alta rápida: {name} → código interno {code}")
         return _to_row(product)
 
@@ -443,7 +617,7 @@ def update_product(product_id: int, data: dict) -> None:
             .first()
         )
         if clash:
-            raise CatalogError(f"El código {data['barcode']} ya lo usa {clash.name}.")
+            raise CatalogError(f"El código {data['barcode']} ya pertenece a {clash.name}.")
 
         sale_changed = new_sale is not None and abs(new_sale - (product.sale_price or 0.0)) > 0.004
         cost_changed = new_cost is not None and abs(new_cost - (product.cost_price or 0.0)) > 0.004
@@ -589,8 +763,8 @@ def inventory_stats(rows: list[ProductRow]) -> dict[str, float]:
         "total": len(rows),
         "low_stock": sum(1 for r in rows if r.is_low_stock),
         "out_of_stock": sum(1 for r in rows if r.stock <= 0),
-        "stock_value": sum(r.cost_price * r.stock for r in rows),
-        "retail_value": sum(r.sale_price * r.stock for r in rows),
+        "stock_value": sum_pesos(*(line_pesos(r.cost_price, r.stock) for r in rows if r.cost_known)),
+        "retail_value": sum_pesos(*(line_pesos(r.sale_price, r.stock) for r in rows)),
         "no_barcode": sum(1 for r in rows if r.code_type == CODE_INTERNAL),
     }
 
@@ -618,17 +792,18 @@ def _normalize(data: dict) -> dict:
 def _validate(data: dict) -> None:
     if not data.get("barcode"):
         raise CatalogError(
-            "Falta el código. Escanéalo, o marca 'sin código de barras' "
-            "para que la app le asigne uno interno."
+            "Falta el código. Escanéelo o indique que no tiene código de barras "
+            "para asignarle uno interno."
         )
     if not data.get("name"):
         raise CatalogError("El nombre es obligatorio.")
     if data.get("sale_price", 0) <= 0:
         raise CatalogError("El precio de venta debe ser mayor a cero.")
-    if data.get("cost_price", 0) < 0:
+    cost = data.get("cost_price")
+    if cost is not None and cost < 0:
         raise CatalogError("El costo no puede ser negativo.")
-    if data.get("cost_price", 0) > data.get("sale_price", 0):
+    if cost is not None and cost > data.get("sale_price", 0):
         raise CatalogError(
-            "El costo es mayor que el precio de venta: perderías dinero en cada "
-            "venta. Revísalo."
+            "El costo es mayor que el precio de venta: cada pieza se vendería "
+            "con pérdida. Revise los datos."
         )

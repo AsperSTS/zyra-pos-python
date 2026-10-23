@@ -191,7 +191,7 @@ def create_backup(
             if not backend.available():
                 raise BackupError(
                     f"No se puede escribir en {backend.label}. "
-                    "Revisa que el disco tenga espacio y permisos."
+                    "Verifique que el disco tenga espacio y permisos."
                 )
             final = Path(backend.put(archive, _backup_name(automatic)))
 
@@ -234,8 +234,8 @@ def read_manifest(path: Path) -> Manifest:
             raw = json.loads(bundle.read(MANIFEST_NAME))
     except zipfile.BadZipFile as exc:
         raise BackupError(
-            f"{path.name} está dañado o incompleto. Si lo copiaste de una USB, "
-            "vuelve a copiarlo."
+            f"{path.name} está dañado o incompleto. Si se copió desde una USB, "
+            "cópielo de nuevo."
         ) from exc
 
     known = {f.name for f in Manifest.__dataclass_fields__.values()}
@@ -275,7 +275,7 @@ def verify(path: Path) -> tuple[bool, str]:
 
     damaged = (
         "El respaldo llegó incompleto o dañado. "
-        "Vuelve a copiarlo desde el origen; si venía en una USB, prueba con otra."
+        "Cópielo de nuevo desde el origen; si venía en una USB, pruebe con otra."
     )
 
     try:
@@ -295,18 +295,25 @@ def verify(path: Path) -> tuple[bool, str]:
     if digest != manifest.database_sha256:
         return False, damaged
 
+    resumen = manifest.summary()
+    contenido = "Todavía no tiene productos ni ventas." if resumen == "sin datos" else f"Contiene {resumen}."
     return True, (
         f"Respaldo de {manifest.business_name}, "
-        f"del {manifest.created:%d/%m/%Y a las %H:%M}. "
-        f"Contiene {manifest.summary()}."
+        f"del {manifest.created:%d/%m/%Y a las %H:%M}. {contenido}"
     )
 
 
 # ── Restaurar ────────────────────────────────────────────────────────────
 
 
-def restore_backup(path: Path, restore_settings: bool = True) -> Manifest:
+def restore_backup(path: Path, restore_settings: bool = True, check_permission: bool = True) -> Manifest:
     """Reemplaza la base actual con la del respaldo.
+
+    Sólo el **dueño** puede restaurar sobre un negocio que ya tiene usuarios:
+    reemplaza todo. Antes el permiso se revisaba sólo en la pantalla. En una
+    base sin usuarios (computadora nueva, asistente de primer arranque) no hay
+    nada que proteger y se permite sin sesión. `check_permission=False` es
+    para la herramienta de terminal, que ya exige acceso a los archivos.
 
     Antes de tocar nada hace un respaldo de seguridad de lo que había. Si algo
     falla a mitad, deja la base original intacta.
@@ -315,6 +322,8 @@ def restore_backup(path: Path, restore_settings: bool = True) -> Manifest:
     valid, detail = verify(path)
     if not valid:
         raise BackupError(detail)
+    if check_permission:
+        _require_restore_permission()
 
     manifest = read_manifest(path)
     db = get_db()
@@ -369,7 +378,7 @@ def restore_backup(path: Path, restore_settings: bool = True) -> Manifest:
     if not healthy:
         raise BackupError(
             f"La base restaurada tiene un problema: {problem}. "
-            + (f"Tu base anterior quedó en {safety.name}." if safety else "")
+            + (f"La base anterior quedó en {safety.name}." if safety else "")
         )
 
     from zyra.data.models.audit import AUDIT_RESTORE
@@ -384,6 +393,13 @@ def restore_backup(path: Path, restore_settings: bool = True) -> Manifest:
         f"({manifest.business_name}, {manifest.summary()})"
     )
     return manifest
+
+
+def _require_restore_permission() -> None:
+    from zyra.services import auth_service, setup_service
+
+    if not setup_service.is_first_run():
+        auth_service.require("restaurar_respaldo")
 
 
 def _assert_readable(db_file: Path) -> None:
@@ -525,3 +541,87 @@ def _ensure_settings_file() -> None:
             get_settings().save(target)
     except Exception:
         logger.warning("No se pudo preparar settings.json para el respaldo.")
+
+
+def _carry_over_users(incoming: Path, current: Path, workspace: Path) -> Path:
+    """Copia de `incoming` con los usuarios (y sus PIN) de la base `current`; así quien reemplaza no se queda sin entrar.
+
+    Solo si `incoming` no trae usuarios propios (una base importada de otro sistema no los tiene). Los ajustes del negocio
+    viven en `settings.json`, aparte de la base, y no se tocan. Se trabaja en una copia: si algo falla, no se toca nada.
+    """
+    import sqlite3
+
+    merged = workspace / incoming.name
+    shutil.copy2(incoming, merged)
+    con = sqlite3.connect(str(merged))
+    try:
+        has_users = con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='users'").fetchone()
+        if has_users is None or con.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
+            return merged  # la base nueva ya trae sus usuarios (o no es una base de Zyra): se respeta tal cual
+        con.execute("ATTACH DATABASE ? AS anterior", (str(current),))
+        try:
+            old_columns = {r[1] for r in con.execute("PRAGMA anterior.table_info(users)")}
+            new_columns = [r[1] for r in con.execute("PRAGMA main.table_info(users)")]
+            shared = [c for c in new_columns if c in old_columns]
+            if shared:
+                listed = ", ".join(f'"{c}"' for c in shared)
+                con.execute(f"INSERT INTO main.users ({listed}) SELECT {listed} FROM anterior.users")
+            con.commit()
+        finally:
+            con.execute("DETACH DATABASE anterior")
+    finally:
+        con.close()
+    return merged
+
+
+def replace_database(
+    incoming: Path, note: str = "Automático antes de reemplazar la base", keep_users: bool = True
+) -> None:
+    """Reemplaza la base actual por el archivo SQLite `incoming` (que debe estar sano), con respaldo de seguridad previo.
+
+    Lo usa el asistente de importación para "usar esta base". Mismas garantías que `restore_backup`: sólo el dueño (o nadie
+    aún, en un primer arranque), respaldo de lo que había antes, y si el archivo nuevo no abre, la base actual no se toca.
+    """
+    incoming = Path(incoming)
+    _require_restore_permission()
+    if not incoming.is_file():
+        raise BackupError("El archivo a usar no existe.")
+    _assert_readable(incoming)
+
+    db = get_db()
+    current = db.file_path()
+    if current is None:
+        raise BackupError("Sólo se puede reemplazar una base SQLite en archivo.")
+
+    with tempfile.TemporaryDirectory(prefix="zyra-replace-") as workspace:
+        if keep_users and current.exists():
+            db.checkpoint()
+            incoming = _carry_over_users(incoming, current, Path(workspace))
+            _assert_readable(incoming)
+        _swap_in(incoming, db, current, note)
+
+
+def _swap_in(incoming: Path, db, current: Path, note: str) -> None:
+    """Respaldo previo, cambio del archivo y comprobación de que la base nueva abre sana."""
+    safety: Path | None = None
+    if current.exists():
+        try:
+            safety = create_backup(note=note, automatic=True)
+            logger.info(f"Respaldo de seguridad previo: {safety.name}")
+        except BackupError as exc:
+            logger.warning(f"No se pudo crear el respaldo previo: {exc}")
+
+    url = db.engine.url.render_as_string(hide_password=False)  # se reabre EL MISMO archivo, sea cual sea
+    db.checkpoint()
+    db.dispose()
+    for sidecar in (current.with_name(current.name + "-wal"), current.with_name(current.name + "-shm")):
+        sidecar.unlink(missing_ok=True)
+    shutil.copy2(incoming, current)
+
+    reset_db(url)
+    healthy, problem = get_db().integrity_check()
+    if not healthy:
+        raise BackupError(
+            f"La base nueva tiene un problema: {problem}. " + (f"La base anterior quedó en {safety.name}." if safety else "")
+        )
+    logger.info(f"Base reemplazada por {incoming.name}")

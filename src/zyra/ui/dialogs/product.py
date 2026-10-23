@@ -19,7 +19,15 @@ from __future__ import annotations
 
 from loguru import logger
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QVBoxLayout
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from zyra.config.theme import DANGER, SPACE, SUCCESS
 from zyra.core.formatting import fmt_money, fmt_qty
@@ -60,14 +68,17 @@ class ProductDialog(QDialog):
         self.setMinimumWidth(520)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
-        layout.setSpacing(SPACE[4])
+        # Mismo ajuste que producto común: a 543 px de alto el diálogo debe caber.
+        layout.setContentsMargins(SPACE[5], SPACE[5], SPACE[5], SPACE[5])
+        layout.setSpacing(SPACE[3])
 
-        layout.addWidget(label(product.name if editing else "Nuevo producto", role="title"))
+        heading = label(product.name if editing else "Nuevo producto", role="title")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
         subtitle = label(
             f"Código {product.display_code} · {product.category_name or 'sin categoría'}"
             if editing
-            else "Escanea su código o marca que no tiene. Todo se guarda en MAYÚSCULAS.",
+            else "Escanee su código o marque que no tiene. Todo se guarda en MAYÚSCULAS.",
             role="subtitle",
         )
         subtitle.setWordWrap(True)
@@ -76,9 +87,12 @@ class ProductDialog(QDialog):
         form = QFormLayout()
         form.setSpacing(SPACE[3])
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        prices = QFormLayout()
+        prices.setSpacing(SPACE[3])
+        prices.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         # ── Código ──
-        self.inp_barcode = UpperLineEdit("Escanéalo aquí")
+        self.inp_barcode = UpperLineEdit("Escanéelo aquí")
         self.chk_no_barcode = QCheckBox("No tiene código: asígnale uno de 4 dígitos")
         self.chk_no_barcode.toggled.connect(self._on_no_barcode)
         code_box = QVBoxLayout()
@@ -95,7 +109,7 @@ class ProductDialog(QDialog):
         self.cmb_category.addItem(NO_CATEGORY, None)
         for category_id, name in catalog_service.list_categories():
             self.cmb_category.addItem(name, category_id)
-        self.cmb_category.setToolTip("Elige una, o escribe el nombre de una nueva")
+        self.cmb_category.setToolTip("Elija una, o escriba el nombre de una nueva")
         form.addRow("Nombre *:", self.inp_name)
         form.addRow("Descripción:", self.inp_desc)
         form.addRow("Categoría:", self.cmb_category)
@@ -105,24 +119,35 @@ class ProductDialog(QDialog):
         self.inp_price = MoneyInput()
         self.inp_cost.textChanged.connect(self._update_margin)
         self.inp_price.textChanged.connect(self._update_margin)
-        form.addRow("Lo compras en *:", self.inp_cost)
-        form.addRow("Lo vendes en *:", self.inp_price)
+        prices.addRow("Costo:", self.inp_cost)
+        prices.addRow("Precio de venta *:", self.inp_price)
 
         # ── Existencia ──
         self.inp_stock = MoneyInput(placeholder="0")
         self.inp_min = MoneyInput(placeholder="5")
         if editing:
             existencia = label(
-                f"{fmt_qty(product.stock)} en existencia. Para cambiarla usa "
-                "«Entrada de mercancía» en la lista: así queda registrado.",
+                f"{fmt_qty(product.stock)} en existencia. Para modificarla use "
+                "«Entrada de mercancía» (queda registrada).",
                 role="caption",
             )
             existencia.setWordWrap(True)
-            form.addRow("Existencia:", existencia)
+            prices.addRow("Existencia:", existencia)
         else:
-            form.addRow("Tienes ahorita:", self.inp_stock)
-        form.addRow("Avisar cuando queden:", self.inp_min)
-        layout.addLayout(form)
+            prices.addRow("Existencia actual:", self.inp_stock)
+        prices.addRow("Existencia mínima:", self.inp_min)
+
+        self.tabs = QTabWidget()
+        details_page = QWidget()
+        details_layout = QVBoxLayout(details_page)
+        details_layout.addLayout(form)
+        details_layout.addStretch()
+        self.tabs.addTab(details_page, "Producto")
+        prices_page = QWidget()
+        prices_layout = QVBoxLayout(prices_page)
+        prices_layout.addLayout(prices)
+        self.tabs.addTab(prices_page, "Precio y existencia")
+        layout.addWidget(self.tabs)
 
         self.hint = Card(elevated=False)
         hint_layout = QVBoxLayout(self.hint)
@@ -131,7 +156,8 @@ class ProductDialog(QDialog):
         self.lbl_margin.setWordWrap(True)
         hint_layout.addWidget(self.lbl_margin)
         self.hint.setVisible(False)
-        layout.addWidget(self.hint)
+        prices_layout.addWidget(self.hint)
+        prices_layout.addStretch()
 
         buttons = QHBoxLayout()
         buttons.setSpacing(SPACE[3])
@@ -155,7 +181,8 @@ class ProductDialog(QDialog):
         self.inp_barcode.setText(product.barcode)
         self.inp_name.setText(product.name)
         self.inp_desc.setText(product.description)
-        self.inp_cost.setText(f"{product.cost_price:.2f}")
+        if product.cost_known:  # un costo desconocido se deja vacío, no como 0.00
+            self.inp_cost.setText(f"{product.cost_price:.2f}")
         self.inp_price.setText(f"{product.sale_price:.2f}")
         self.inp_min.setText(f"{product.stock_min:g}")
         if product.category_id:
@@ -172,7 +199,7 @@ class ProductDialog(QDialog):
             self.inp_barcode.setPlaceholderText("Se asigna al guardar")
             self.inp_name.setFocus()
         else:
-            self.inp_barcode.setPlaceholderText("Escanéalo aquí")
+            self.inp_barcode.setPlaceholderText("Escanéelo aquí")
             self.inp_barcode.setFocus()
 
     def _update_margin(self) -> None:
@@ -183,12 +210,12 @@ class ProductDialog(QDialog):
             return
         profit = price - cost
         if profit < 0:
-            self.lbl_margin.setText(f"Pierdes {fmt_money(-profit)} en cada pieza: el costo es mayor que el precio.")
-            self.lbl_margin.setStyleSheet(f"color:{DANGER}; font-weight:600;")
+            self.lbl_margin.setText(f"Pérdida de {fmt_money(-profit)} por pieza: el costo es mayor que el precio de venta.")
+            self.lbl_margin.setStyleSheet(f"color:{DANGER};")
         else:
             margin = profit / price * 100
-            self.lbl_margin.setText(f"Ganas {fmt_money(profit)} por pieza · margen {margin:.0f}%")
-            self.lbl_margin.setStyleSheet(f"color:{SUCCESS}; font-weight:600;" if margin >= 20 else "")
+            self.lbl_margin.setText(f"Utilidad de {fmt_money(profit)} por pieza · margen {margin:.0f}%")
+            self.lbl_margin.setStyleSheet(f"color:{SUCCESS};" if margin >= 20 else "")
         self.hint.setVisible(True)
 
     # ── Guardar ──────────────────────────────────────────────────────────
@@ -198,7 +225,7 @@ class ProductDialog(QDialog):
             "barcode": self.inp_barcode.text().strip(),
             "name": self.inp_name.text().strip(),
             "description": self.inp_desc.text().strip(),
-            "cost_price": self.inp_cost.value(),
+            "cost_price": self.inp_cost.value() if self.inp_cost.value() > 0 else None,  # vacío = desconocido
             "sale_price": self.inp_price.value(),
             "stock": self.inp_stock.value(),
             "stock_min": self.inp_min.value(5.0),
@@ -209,15 +236,18 @@ class ProductDialog(QDialog):
         sin_codigo = self.chk_no_barcode.isChecked()
 
         if not data["barcode"] and not sin_codigo:
-            warn(self, "Falta el código", "Escanea el código, o marca que no tiene para asignarle uno.")
+            self.tabs.setCurrentIndex(0)
+            warn(self, "Falta el código", "Escanee el código, o marque que no tiene para asignarle uno.")
             self.inp_barcode.setFocus()
             return
         if not data["name"]:
-            warn(self, "Falta el nombre", "Escribe cómo se llama el producto.")
+            self.tabs.setCurrentIndex(0)
+            warn(self, "Falta el nombre", "Escriba el nombre del producto.")
             self.inp_name.setFocus()
             return
         if data["sale_price"] <= 0:
-            warn(self, "Falta el precio", "Escribe en cuánto lo vendes.")
+            self.tabs.setCurrentIndex(1)
+            warn(self, "Falta el precio", "Escriba el precio de venta.")
             self.inp_price.setFocus()
             return
 

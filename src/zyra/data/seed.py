@@ -14,6 +14,7 @@ import random
 from loguru import logger
 from sqlalchemy.orm import Session
 
+from zyra.core.money import line_pesos, sum_pesos
 from zyra.core.text import search_key
 from zyra.data.database import get_db
 from zyra.data.models import (
@@ -165,8 +166,8 @@ def _seed_sales(session: Session, products: list[Product], days: int) -> None:
             total = 0.0
             for product in chosen:
                 quantity = random.randint(1, 3)
-                subtotal = product.sale_price * quantity
-                total += subtotal
+                subtotal = line_pesos(product.sale_price, quantity)
+                total = sum_pesos(total, subtotal)
                 session.add(
                     SaleItem(
                         sale_id=sale.id,

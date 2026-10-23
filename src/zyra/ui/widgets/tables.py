@@ -6,7 +6,7 @@ columna estira y cómo se ve una tabla vacía.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -22,6 +22,15 @@ from zyra.ui.widgets.cards import EmptyState
 
 class StyledTable(QTableWidget):
     """QTableWidget preconfigurado: sólo lectura, selección por fila, sin grid."""
+
+    #: Alto que pide la tabla al calcular la ventana o el diálogo. Sin tope, una
+    #: tabla con muchos renglones estiraba el diálogo (Ventas del día pedía 584 px).
+    #: La tabla sigue creciendo con el espacio que sobre y se desplaza dentro.
+    IDEAL_MAX_HEIGHT = 120
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - API de Qt
+        hint = super().sizeHint()
+        return QSize(hint.width(), min(hint.height(), self.IDEAL_MAX_HEIGHT))
 
     def __init__(
         self,
@@ -77,8 +86,29 @@ class StyledTable(QTableWidget):
         row = self.currentRow()
         return row if row >= 0 else None
 
+    def setCellWidget(self, row: int, column: int, widget: QWidget | None) -> None:  # noqa: N802
+        # Qt elimina el widget anterior en el siguiente ciclo de eventos.
+        # Ocultarlo ya evita insignias duplicadas sobre otras columnas al
+        # refrescar una tabla con el mismo número de filas.
+        previous = self.cellWidget(row, column)
+        if previous is not None and previous is not widget:
+            previous.hide()
+        super().setCellWidget(row, column, widget)
+
     def set_row_count(self, count: int) -> None:
         self.setRowCount(count)
+
+    def fit_height(self, max_rows: int | None = None) -> None:
+        """Alto justo para sus renglones (hasta `max_rows`), sin scroll de más.
+
+        Para tablas chicas dentro de un diálogo, como los conceptos del corte:
+        con alto libre, el diálogo les daba lo que sobraba y el último renglón
+        ("Salidas de efectivo") quedaba escondido bajo un scroll.
+        """
+        rows = self.rowCount() if max_rows is None else min(self.rowCount(), max_rows)
+        header = self.horizontalHeader().sizeHint().height()
+        body = sum(self.rowHeight(r) for r in range(rows)) if rows else self.verticalHeader().defaultSectionSize()
+        self.setFixedHeight(header + body + 2 * self.frameWidth() + 4)
 
     def set_touch_mode(self, touch: bool) -> None:
         self.verticalHeader().setDefaultSectionSize(

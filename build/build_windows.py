@@ -57,8 +57,9 @@ def build_command(args, version: str) -> list[str]:
         f"--output-filename={APP_NAME}.exe",
         f"--company-name={COMPANY}",
         "--copyright=© Zyra POS",
-        # La migración sólo se usa desde la CLI, no desde la app de caja.
-        "--nofollow-import-to=zyra.migration",
+        # OJO: aquí se excluía el paquete de migración ("sólo se usa desde la CLI"). Ya no es cierto: el
+        # asistente "Importar de Eleventa" (Ajustes → Respaldos) y el resumen diario viven en `zyra.migration`, y sin
+        # ese paquete el .exe fallaría con ImportError justo al importar. `tests/test_packaging.py` lo vigila.
     ]
 
     if args.onefile:

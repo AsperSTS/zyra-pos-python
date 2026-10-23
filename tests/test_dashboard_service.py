@@ -104,8 +104,8 @@ def test_el_31_de_marzo_no_se_sale_de_febrero():
     ventana = window_for(PERIOD_MONTH, _dt.datetime(2026, 3, 31, 18, 0))
 
     assert ventana.previous_start == _dt.datetime(2026, 2, 1)
-    assert ventana.previous_end < _dt.datetime(2026, 3, 1)
-    assert ventana.previous_end.month == 2
+    # Fin exclusivo: ningún movimiento del primero de marzo entra en febrero.
+    assert ventana.previous_end == _dt.datetime(2026, 3, 1)
 
 
 def test_el_anio_compara_contra_el_mismo_tramo_del_anterior():
@@ -116,8 +116,9 @@ def test_el_anio_compara_contra_el_mismo_tramo_del_anterior():
     assert ventana.previous_end.year == 2025
 
 
-def test_un_periodo_desconocido_cae_en_hoy():
-    assert window_for("cualquier-cosa", JUEVES_11AM).key == PERIOD_TODAY
+def test_un_periodo_desconocido_se_rechaza():
+    with pytest.raises(ValueError, match="período válido"):
+        window_for("cualquier-cosa", JUEVES_11AM)
 
 
 # ── Métricas ─────────────────────────────────────────────────────────────
@@ -265,7 +266,10 @@ def _claves(datos) -> set[str]:
     return {a.key for a in datos.alerts}
 
 
-def test_avisa_si_la_caja_esta_cerrada(catalog):
+def test_avisa_si_la_caja_esta_cerrada(catalog, monkeypatch):
+    from zyra.config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "require_open_register", True)  # solo avisa si el negocio exige turno
     datos = dashboard_service.load(PERIOD_TODAY)
 
     assert "caja_cerrada" in _claves(datos)

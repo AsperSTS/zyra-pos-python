@@ -49,8 +49,11 @@ def test_no_se_puede_cerrar_sin_caja_abierta(catalog):
         cash_service.close_session(500.0)
 
 
-def test_no_se_puede_vender_sin_caja_abierta(catalog):
-    """Una venta fuera de turno no cabría en ningún corte."""
+def test_no_se_puede_vender_sin_caja_abierta(catalog, monkeypatch):
+    """Si el negocio exige turno, una venta fuera de turno no cabría en ningún corte."""
+    from zyra.config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "require_open_register", True)
     with pytest.raises(CashError, match="No hay una caja abierta"):
         _vender("1001")
 

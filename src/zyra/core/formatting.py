@@ -77,12 +77,12 @@ def fmt_delta(value: float | None) -> str:
 
 
 def pct_change(current: float, previous: float) -> float | None:
-    """Cambio porcentual, o None cuando no hay contra qué comparar.
+    """Cambio porcentual, o None sin una base anterior positiva.
 
     None en vez de 0 o 100: si ayer no se vendió nada, "subiste 100%" es una
     mentira y "0%" también. Lo honesto es no enseñar tendencia.
     """
-    if not previous:
+    if previous <= 0:
         return None
     return (current - previous) / previous * 100
 
