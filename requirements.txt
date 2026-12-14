@@ -1,8 +1,10 @@
 # Runtime de la aplicación (Python 3.12).
 # Para instalar el proyecto completo:  pip install -e ".[migration,build,dev]"
-PySide6>=6.8,<6.10
+PySide6>=6.11.1,<6.12
 SQLAlchemy>=2.0.36,<2.1
 matplotlib>=3.10,<4.0
 loguru>=0.7.3,<0.8
 # Íconos Phosphor (fuente vectorial): se ven iguales en cualquier Windows.
 qtawesome>=1.4,<2.0
+Pillow>=13.0.0
+certifi>=2026.10.19

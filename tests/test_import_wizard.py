@@ -315,9 +315,14 @@ def test_los_ajustes_del_negocio_no_se_tocan(caja, tmp_path):
     _entrar_como_dueno()
     get_settings().business_name = "ABARROTES DOÑA ROSA"
     get_settings().save()
-    antes = settings_path().read_bytes()
+    import json
+
+    antes = json.loads(settings_path().read_text(encoding="utf-8"))
     import_service.adopt(_importada_falsa(tmp_path / "ok.db"))
-    assert settings_path().read_bytes() == antes  # settings.json vive aparte de la base
+    despues = json.loads(settings_path().read_text(encoding="utf-8"))
+    despues.pop("eleventa_imported_at")  # lo único que cambia: la fecha de la importación
+    antes.pop("eleventa_imported_at")
+    assert despues == antes  # el resto de los ajustes del negocio no se toca
     assert reload_settings().business_name == "ABARROTES DOÑA ROSA"  # releído del archivo, no de memoria
 
 

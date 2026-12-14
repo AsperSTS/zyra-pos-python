@@ -83,3 +83,16 @@ Desktop.ini
 .zyra-demo-anio/
 .zyra-demo/
 .zyra-dev/
+
+# Config local de herramientas
+.claude/
+.codex/
+.vscode/
+AGENTS.md
+CLAUDE.md
+CONTEXT.md
+graphify-out/
+zyra-demo-anio/
+.zyra-demo-anio/
+.DS_Store
+.env*

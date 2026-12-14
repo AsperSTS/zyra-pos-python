@@ -26,6 +26,10 @@ from zyra.data.types import Money, Quantity
 
 #: Versión del esquema en la que el dinero está en centavos y las cantidades en milésimas.
 SCHEMA_VERSION_MONEY_CENTS = 2
+#: Versión 3: el código de barras de un producto ya no es único. Varios productos pueden compartir código (por ejemplo, el mismo
+#: código en dos categorías distintas) y en la caja se elige cuál es.
+SCHEMA_VERSION_LOOSE_CODES = 3
+SCHEMA_VERSION_CURRENT = SCHEMA_VERSION_LOOSE_CODES
 
 
 @dataclass
@@ -75,11 +79,18 @@ def _declared_types(cursor, table: str) -> dict[str, str]:
 
 
 def _rebuild_with_integer_columns(cursor, table, report: "MoneyConversionReport") -> None:
-    """Reconstruye una tabla con sus columnas de dinero/cantidad declaradas INTEGER (receta oficial de SQLite).
+    """Reconstruye una tabla con sus columnas de dinero/cantidad declaradas INTEGER (ver `rebuild_table`)."""
+    rebuild_table(cursor, table)
+    report.rebuilt_tables.append(table.name)
 
-    Una base v1 declara esas columnas `FLOAT` (afinidad REAL): aunque el valor sea 1235, SQLite lo guarda como 1235.0, y
-    `ALTER TABLE` no puede cambiar un tipo. Se crea la tabla nueva con el esquema de los modelos, se copian las filas, se
-    borra la vieja, se renombra y se recrean los índices. Corre dentro de la transacción de la conversión.
+
+def rebuild_table(cursor, table) -> None:
+    """Reconstruye una tabla con el esquema actual de su modelo (receta oficial de SQLite).
+
+    Se usa cuando SQLite no puede hacer el cambio con un ALTER: cambiar el tipo de una columna (una base v1 declara el
+    dinero como FLOAT) o quitar una restricción (un código de barras que ya no es único). Se crea la tabla nueva con el
+    esquema del modelo, se copian las filas, se borra la vieja, se renombra y se recrean los índices. Quien la llama debe
+    tener `PRAGMA foreign_keys` apagado y estar dentro de una transacción.
     """
     from sqlalchemy.schema import CreateIndex, CreateTable
     from sqlalchemy.dialects import sqlite
@@ -107,7 +118,6 @@ def _rebuild_with_integer_columns(cursor, table, report: "MoneyConversionReport"
     cursor.execute(f'ALTER TABLE "{temp}" RENAME TO "{table.name}"')
     for index in table.indexes:
         cursor.execute(str(CreateIndex(index, if_not_exists=True).compile(dialect=sqlite.dialect())))
-    report.rebuilt_tables.append(table.name)
 
 
 def convert_to_cents(engine: Engine) -> MoneyConversionReport:

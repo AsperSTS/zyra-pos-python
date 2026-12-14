@@ -25,7 +25,7 @@ from zyra.config.theme import DANGER, SPACE, SUCCESS
 from zyra.core.formatting import fmt_relative
 from zyra.services import auth_service, backup_service, branding_service
 from zyra.services.backup_service import BackupError
-from zyra.ui.helpers import cell, centered, confirm, error, inform, label, warn
+from zyra.ui.helpers import bold_font, cell, centered, confirm, error, inform, label, warn
 from zyra.ui.views.base import BaseView
 from zyra.ui.widgets import (
     Badge,
@@ -232,6 +232,7 @@ class SettingsView(BaseView):
         btn_optimize = SecondaryButton("Optimizar base", "limpiar")
         btn_optimize.clicked.connect(self.optimize)
         self.btn_import_eleventa = SecondaryButton("Importar de Eleventa…", "importar")
+        self.btn_import_eleventa.setToolTip("Solo se puede hacer una vez: después, los datos de Eleventa ya están en Zyra.")
         self.btn_import_eleventa.clicked.connect(self.import_from_eleventa)
         for button in (btn_now, btn_usb, btn_restore, btn_optimize):
             actions.addWidget(button)
@@ -287,7 +288,7 @@ class SettingsView(BaseView):
             ["USUARIO", "ROL", "CORREO", "ÚLTIMO ACCESO", "ESTADO", ""], stretch_column=0
         )
         self.tbl_users.fix_column_width(4, 120)
-        self.tbl_users.fix_column_width(5, 116)
+        self.tbl_users.fix_column_width(5, 156)
         self.tbl_users.set_touch_mode(True)
         card = Card()
         card_layout = QVBoxLayout(card)
@@ -301,6 +302,13 @@ class SettingsView(BaseView):
 
         if UserDialog(self).exec() == QDialog.DialogCode.Accepted:
             self._render_users()
+
+    def _edit_user(self, user_id: int) -> None:
+        from zyra.ui.dialogs.users import EditUserDialog
+
+        if EditUserDialog(user_id, self).exec() == QDialog.DialogCode.Accepted:
+            self._render_users()
+            inform(self, "Datos actualizados", "Los datos quedaron guardados.")
 
     def _change_pin(self, user_id: int, name: str) -> None:
         from zyra.ui.dialogs.users import ChangePinDialog
@@ -475,6 +483,8 @@ class SettingsView(BaseView):
         self._render_database()
         self._render_backups()
         self._render_users()
+        # Una vez usados los datos de Eleventa, la opción desaparece: importar otra vez borraría lo que se registró después.
+        self.btn_import_eleventa.setVisible(not settings.eleventa_imported_at and auth_service.can("restaurar_respaldo"))
 
     def _render_database(self) -> None:
         stats = backup_service.database_stats()
@@ -511,7 +521,9 @@ class SettingsView(BaseView):
         usuarios = auth_service.list_users(include_inactive=True)
         self.tbl_users.setRowCount(len(usuarios))
         for row, usuario in enumerate(usuarios):
-            self.tbl_users.setItem(row, 0, cell(usuario.name.title(), bold=True))
+            nombre = cell(usuario.name.title(), bold=True)
+            nombre.setFont(bold_font(14))  # el nombre es lo primero que se lee de la fila: no puede verse más chico que el resto
+            self.tbl_users.setItem(row, 0, nombre)
             self.tbl_users.setItem(row, 1, cell(usuario.role_label))
             self.tbl_users.setItem(
                 row,
@@ -535,6 +547,9 @@ class SettingsView(BaseView):
 
             botones = []
             if puede:
+                editar = IconButton("editar", f"Editar los datos de {usuario.name.title()}", variant="secondary", size=32)
+                editar.clicked.connect(lambda _c=False, u=usuario: self._edit_user(u.id))
+                botones.append(editar)
                 pin = IconButton("llave", f"Cambiar el PIN de {usuario.name.title()}", variant="secondary", size=32)
                 pin.clicked.connect(lambda _c=False, u=usuario: self._change_pin(u.id, u.name))
                 toggle = IconButton(
@@ -544,7 +559,7 @@ class SettingsView(BaseView):
                     size=32,
                 )
                 toggle.clicked.connect(lambda _c=False, u=usuario: self._toggle_active(u.id, u.name, u.active))
-                botones = [pin, toggle]
+                botones += [pin, toggle]
             self.tbl_users.setCellWidget(row, 5, centered(*botones, align_left=True))
 
 

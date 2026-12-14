@@ -14,6 +14,7 @@ from zyra.ui.dialogs.onboarding import OnboardingDialog
 from zyra.ui.dialogs.payment import PaymentDialog
 from zyra.ui.dialogs.print_codes import PrintCodesDialog
 from zyra.ui.dialogs.product import ProductDialog
+from zyra.ui.dialogs.product_picker import ProductPickerDialog
 from zyra.ui.dialogs.quick_product import QuickProductDialog
 from zyra.ui.dialogs.quick_tools import ChangeCalculatorDialog, DaySalesDialog
 from zyra.ui.dialogs.recover_pin import RecoverPinDialog
@@ -22,6 +23,7 @@ from zyra.ui.dialogs.seasons import SeasonsDialog
 from zyra.ui.dialogs.stock_entry import StockEntryDialog
 
 __all__ = [
+    "ProductPickerDialog",
     "SeasonsDialog",
     "ImportEleventaDialog",
     "DiscountDialog",

@@ -289,6 +289,33 @@ def promote_to_product(name: str, sale_price: float | None = None, cost_price: f
         return _to_row(product)
 
 
+def matches_by_code(code: str) -> list[ProductRow]:
+    """Todos los productos activos que llevan ese código (principal, interno o alterno), sin repetir.
+
+    Un código puede pertenecer a varios productos. Si hay más de uno, la caja pregunta cuál se vende.
+    """
+    code = normalize_barcode(code)
+    if not code:
+        return []
+    with session_scope() as session:
+        found: dict[int, Product] = {}
+        for product in (
+            _products(session)
+            .filter(Product.active.is_(True), or_(Product.barcode == code, Product.internal_code == code))
+            .order_by(Product.name, Product.id)
+            .all()
+        ):
+            found[product.id] = product
+        aliases = (
+            session.query(ProductBarcode).filter(ProductBarcode.barcode == code).order_by(ProductBarcode.id).all()
+        )
+        for alias in aliases:
+            product = session.get(Product, alias.product_id)
+            if product is not None and product.active:
+                found.setdefault(product.id, product)
+        return [_to_row(product) for product in found.values()]
+
+
 def find_by_code(code: str) -> ProductRow | None:
     """Resuelve un código exacto: principal, interno o alterno.
 
@@ -527,11 +554,7 @@ def quick_create(
     barcode = normalize_barcode(barcode or "")
     code = barcode or next_internal_code()
     with session_scope() as session:
-        if barcode and (
-            session.query(Product.id).filter(Product.barcode == barcode).first()
-            or session.query(ProductBarcode.id).filter(ProductBarcode.barcode == barcode).first()
-        ):
-            raise CatalogError(f"El código {barcode} ya es de otro producto.")
+        # El código puede repetirse en otro producto (por ejemplo, de otra categoría): no es un error.
         existing = (
             session.query(Product).filter(Product.name == name).first()
         )
@@ -578,8 +601,6 @@ def create_product(data: dict, assign_internal_code: bool = False) -> int:
     _validate(data)
 
     with session_scope() as session:
-        if session.query(Product).filter(Product.barcode == data["barcode"]).first():
-            raise CatalogError(f"Ya existe un producto con el código {data['barcode']}.")
         product = Product(**data)
         session.add(product)
         session.flush()
@@ -611,13 +632,6 @@ def update_product(product_id: int, data: dict) -> None:
         product = session.get(Product, product_id)
         if product is None:
             raise CatalogError("El producto ya no existe.")
-        clash = (
-            session.query(Product)
-            .filter(Product.barcode == data["barcode"], Product.id != product_id)
-            .first()
-        )
-        if clash:
-            raise CatalogError(f"El código {data['barcode']} ya pertenece a {clash.name}.")
 
         sale_changed = new_sale is not None and abs(new_sale - (product.sale_price or 0.0)) > 0.004
         cost_changed = new_cost is not None and abs(new_cost - (product.cost_price or 0.0)) > 0.004
@@ -670,24 +684,12 @@ def add_barcode(product_id: int, barcode: str, label: str = "") -> None:
         if product is None:
             raise CatalogError("El producto ya no existe.")
 
-        owner = session.query(Product).filter(Product.barcode == barcode).first()
-        if owner is not None:
-            if owner.id == product_id:
-                raise CatalogError("Ese ya es el código principal de este producto.")
-            raise CatalogError(f"El código {barcode} ya es de {owner.name}.")
-
-        alias = (
-            session.query(ProductBarcode)
-            .filter(ProductBarcode.barcode == barcode)
-            .first()
-        )
-        if alias is not None:
-            other = session.get(Product, alias.product_id)
-            if alias.product_id == product_id:
-                raise CatalogError("Ese código ya está en la lista de este producto.")
-            raise CatalogError(
-                f"El código {barcode} ya está asignado a {other.name if other else 'otro producto'}."
-            )
+        if product.barcode == barcode:
+            raise CatalogError("Ese ya es el código principal de este producto.")
+        if session.query(ProductBarcode.id).filter(
+            ProductBarcode.product_id == product_id, ProductBarcode.barcode == barcode
+        ).first():
+            raise CatalogError("Ese código ya está en la lista de este producto.")
 
         session.add(
             ProductBarcode(

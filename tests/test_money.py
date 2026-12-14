@@ -188,7 +188,7 @@ def test_una_base_v1_se_convierte_una_vez_y_sin_perder_nada(tmp_path):
     assert schema_version(engine) == 0
     informe = sync_schema(engine, backup=True)
 
-    assert schema_version(engine) == 2
+    assert schema_version(engine) == 3
     assert informe.money_converted > 0 and informe.backup_path is not None and informe.backup_path.exists()
     with sqlite3.connect(path) as con:
         assert con.execute("SELECT cost_price, sale_price, stock, stock_min FROM products WHERE id=1").fetchone() == (
@@ -224,7 +224,7 @@ def test_una_base_nueva_nace_en_v2_y_no_se_vuelve_a_convertir(tmp_path):
 
     engine = create_engine(f"sqlite:///{tmp_path / 'nueva.db'}")
     informe = sync_schema(engine)
-    assert informe.initial_creation and schema_version(engine) == 2 and not needs_conversion(engine)
+    assert informe.initial_creation and schema_version(engine) == 3 and not needs_conversion(engine)
 
 
 def test_las_columnas_convertidas_salen_de_los_modelos():

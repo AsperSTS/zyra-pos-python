@@ -68,6 +68,12 @@ def base_arguments(version: str) -> list[str]:
         f"--file-version={version}",
         f"--product-version={version}",
         f"--file-description={DESCRIPTION}",
+        # Ícono de la ventana en tiempo de ejecución (`resource_path("icon.png")`): sin esto el binario no lo trae.
+        *(
+            [f"--include-data-files={ASSETS_DIR / 'icon.png'}=assets/icon.png"]
+            if (ASSETS_DIR / "icon.png").exists()
+            else []
+        ),
         # Fuera de la app: sólo alargan el build y engordan el binario.
         "--nofollow-import-to=tkinter",
         "--nofollow-import-to=pytest",

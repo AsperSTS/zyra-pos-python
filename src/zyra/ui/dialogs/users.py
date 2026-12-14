@@ -1,4 +1,4 @@
-"""Alta de usuarios y cambio de PIN.
+"""Alta de usuarios, edición de sus datos y cambio de PIN.
 
 Antes la pestaña de Usuarios decía "el alta se hace desde código": el dueño no
 tenía forma de darle acceso a un empleado nuevo sin un programador.
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from zyra.config.theme import DANGER, SPACE
 from zyra.data.models.users import ROLE_ADMIN, ROLE_CASHIER
 from zyra.services import auth_service
-from zyra.services.auth_service import AuthError
+from zyra.services.auth_service import AuthError, PermissionDenied
 from zyra.ui.helpers import label
 from zyra.ui.widgets import (
     ChipButton,
@@ -216,5 +216,86 @@ class ChangePinDialog(QDialog):
         except AuthError as exc:
             self.lbl_error.setText(str(exc))
             self.lbl_error.setVisible(True)
+            return
+        self.accept()
+
+
+class EditUserDialog(QDialog):
+    """Datos de una persona: nombre de usuario, nombre completo, correo y teléfono.
+
+    Cambiar el nombre de usuario o el correo pide la contraseña de quien hace el cambio, porque de ellos depende poder
+    entrar y recuperar el PIN.
+    """
+
+    def __init__(self, user_id: int, parent=None):
+        super().__init__(parent)
+        self.user_id = user_id
+        details = auth_service.user_details(user_id)
+        self.setWindowTitle(f"Datos de {details['name'].title()}")
+        self.setMinimumWidth(460)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(SPACE[6], SPACE[6], SPACE[6], SPACE[6])
+        layout.setSpacing(SPACE[4])
+        layout.addWidget(label(f"Datos de {details['name'].title()}", role="title"))
+
+        form = QFormLayout()
+        form.setSpacing(SPACE[3])
+        self.inp_name = UpperLineEdit(details["name"])
+        self.inp_name.setMaxLength(120)
+        self.inp_full_name = FormInput("Opcional")
+        self.inp_full_name.setText(details["full_name"])
+        self.inp_email = FormInput("Opcional para cajeros")
+        self.inp_email.setText(details["email"])
+        self.inp_phone = FormInput("Opcional")
+        self.inp_phone.setText(details["phone"])
+        form.addRow("Nombre de usuario:", self.inp_name)
+        form.addRow("Nombre completo:", self.inp_full_name)
+        form.addRow("Correo:", self.inp_email)
+        form.addRow("Teléfono:", self.inp_phone)
+        layout.addLayout(form)
+
+        self.inp_password = FormInput("Su contraseña de cuenta")
+        self.inp_password.setEchoMode(QLineEdit.Password)
+        confirm = QFormLayout()
+        confirm.addRow("Su contraseña:", self.inp_password)
+        layout.addLayout(confirm)
+        hint = label("Para confirmar los cambios use la contraseña de su cuenta, no el PIN de la caja.", role="caption")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.lbl_error = label("", role="caption")
+        self.lbl_error.setStyleSheet(f"color:{DANGER};")
+        self.lbl_error.setWordWrap(True)
+        self.lbl_error.setVisible(False)
+        layout.addWidget(self.lbl_error)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = SecondaryButton("Cancelar")
+        cancel.clicked.connect(self.reject)
+        save = PrimaryButton("Guardar cambios")
+        save.setDefault(True)
+        save.clicked.connect(self._save)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+        self.inp_name.setFocus()
+
+    def _save(self) -> None:
+        try:
+            auth_service.update_user(
+                self.user_id,
+                name=self.inp_name.text(),
+                full_name=self.inp_full_name.text(),
+                email=self.inp_email.text(),
+                phone=self.inp_phone.text(),
+                confirm_password=self.inp_password.text(),
+            )
+        except (AuthError, PermissionDenied) as exc:
+            self.lbl_error.setText(str(exc))
+            self.lbl_error.setVisible(True)
+            self.inp_password.clear()
+            self.inp_password.setFocus()
             return
         self.accept()

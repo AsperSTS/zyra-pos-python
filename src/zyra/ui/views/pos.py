@@ -52,7 +52,7 @@ from zyra.services.auth_service import PermissionDenied
 from zyra.services.cash_service import CashError
 from zyra.services.catalog_service import ProductRow
 from zyra.services.sales_service import Cart, SaleError
-from zyra.ui.dialogs import DiscountDialog, PaymentDialog, QuickProductDialog
+from zyra.ui.dialogs import DiscountDialog, PaymentDialog, ProductPickerDialog, QuickProductDialog
 from zyra.ui.helpers import (
     ALIGN_CENTER,
     ALIGN_RIGHT,
@@ -303,7 +303,15 @@ class SaleTab(QWidget):
     def _on_scanned(self, code: str) -> None:
         """Vino de un lector: al carrito sin preguntar."""
         self._search_timer.stop()
-        product = catalog_service.find_by_code(code)
+        matches = catalog_service.matches_by_code(code)
+        if len(matches) > 1:
+            product = self._choose_among(code, matches)
+            if product is None:
+                self.txt_scan.reset()
+                return
+            self._add(product)
+            return
+        product = matches[0] if matches else None
         if product is None and not code.isdecimal():
             # Un nombre conocido tecleado rápido también puede parecer lector.
             named = catalog_service.find_for_sale(code)
@@ -320,9 +328,15 @@ class SaleTab(QWidget):
         """Se tecleó y se dio Enter."""
         pending = self._search_timer.isActive()
         self._search_timer.stop()
-        exact = catalog_service.find_by_code(term)
-        if exact is not None:
-            self._add(exact)
+        matches = catalog_service.matches_by_code(term)
+        if len(matches) > 1:
+            chosen = self._choose_among(term, matches)
+            if chosen is not None:
+                self._add(chosen)
+            self.txt_scan.reset()
+            return
+        if matches:
+            self._add(matches[0])
             return
         if pending:
             self._live_search(term)
@@ -334,6 +348,13 @@ class SaleTab(QWidget):
             self._offer_register_unknown(term, is_code=term.isdecimal())
             return
         self._add(product)
+
+    def _choose_among(self, code: str, matches) -> ProductRow | None:
+        """Varios productos con el mismo código: el cajero elige cuál se vende."""
+        dialog = ProductPickerDialog(code, matches, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.chosen
 
     def _offer_register_unknown(self, term: str, is_code: bool = True) -> None:
         message = (

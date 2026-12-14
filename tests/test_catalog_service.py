@@ -8,11 +8,10 @@ from zyra.services import catalog_service
 from zyra.services.catalog_service import CatalogError
 
 
-def test_no_admite_codigo_duplicado(catalog):
-    with pytest.raises(CatalogError, match="Ya existe"):
-        catalog.create_product(
-            {"barcode": "1001", "name": "Otro", "sale_price": 5.0, "cost_price": 1.0}
-        )
+def test_admite_codigo_repetido_en_otro_producto(catalog):
+    """Antes el código era único. Ahora dos productos (por ejemplo de categorías distintas) pueden compartirlo."""
+    catalog.create_product({"barcode": "1001", "name": "Otro", "sale_price": 5.0, "cost_price": 1.0})
+    assert len(catalog_service.matches_by_code("1001")) == 2
 
 
 def test_valida_campos_obligatorios(as_admin):
@@ -184,6 +183,8 @@ def test_producto_comun_guarda_el_codigo_escaneado(as_admin):
     assert catalog_service.find_by_code("7501234599990").name == "SALSA VALENTINA"
 
 
-def test_producto_comun_no_repite_un_codigo_ajeno(catalog):
-    with pytest.raises(CatalogError, match="ya es de otro producto"):
-        catalog_service.quick_create("OTRA COSA", 22.0, cost_price=14.0, barcode="1001")
+def test_producto_comun_admite_un_codigo_ya_usado_por_otro_producto(catalog):
+    """Desde la versión 3 el mismo código puede estar en dos productos (de categorías distintas): la caja pregunta cuál."""
+    creado = catalog_service.quick_create("OTRA COSA", 22.0, cost_price=14.0, barcode="1001")
+    assert creado.barcode == "1001"
+    assert {p.name for p in catalog_service.matches_by_code("1001")} == {"REFRESCO", "OTRA COSA"}

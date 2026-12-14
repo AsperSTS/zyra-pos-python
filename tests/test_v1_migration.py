@@ -82,7 +82,7 @@ def test_el_esquema_de_prueba_es_v1(tmp_path):
 def test_los_valores_quedan_exactos_y_enteros(tmp_path):
     base = _v1(tmp_path / "v1.db")
     _migrar(base)
-    assert schema_version(create_engine(f"sqlite:///{base}")) == 2
+    assert schema_version(create_engine(f"sqlite:///{base}")) == 3
     assert _q(base, "SELECT cost_price, sale_price, stock FROM products ORDER BY id") == [
         (1235, 2010, 10500), (900, 1501, 2000)]  # 15.005 → 1501 (mitad hacia arriba), 12.35 → 1235 (no 1234)
     assert _q(base, "SELECT total, payment, change FROM sales ORDER BY id") == [(6100, 10000, 3900), (3001, 0, 0)]
@@ -238,7 +238,7 @@ def test_la_base_migrada_se_lee_y_se_vende(tmp_path, monkeypatch):
     base = _v1(tmp_path / "zyra.db")
     manager = reset_db(f"sqlite:///{base}")  # abrir la base la migra
     try:
-        assert schema_version(manager.engine) == 2
+        assert schema_version(manager.engine) == 3
         auth_service.ensure_default_admin()
         auth_service.login("ADMIN", "1234")
         refresco = catalog_service.find_for_sale("1001")
@@ -259,7 +259,7 @@ def test_la_base_migrada_se_lee_y_se_vende(tmp_path, monkeypatch):
 def test_una_base_nueva_no_necesita_conversion(tmp_path):
     ruta = tmp_path / "nueva.db"
     reporte = sync_schema(create_engine(f"sqlite:///{ruta}"))
-    assert reporte.initial_creation and schema_version(create_engine(f"sqlite:///{ruta}")) == 2
+    assert reporte.initial_creation and schema_version(create_engine(f"sqlite:///{ruta}")) == 3
     with sqlite3.connect(ruta) as con:
         assert {r[1]: r[2] for r in con.execute("PRAGMA table_info(sales)")}["total"] == "INTEGER"
 

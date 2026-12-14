@@ -364,6 +364,57 @@ def change_pin(user_id: int, new_pin: str, current_pin: str | None = None) -> No
     logger.info(f"PIN cambiado para {target_name}")
 
 
+def update_user(
+    user_id: int,
+    *,
+    name: str,
+    full_name: str = "",
+    email: str = "",
+    phone: str = "",
+    confirm_password: str,
+) -> None:
+    """Cambia los datos de una persona (nombre, correo, teléfono). Pide la contraseña de quien hace el cambio.
+
+    Los datos de acceso (nombre de usuario y correo) son sensibles: se confirman con la contraseña de la cuenta que los
+    cambia, no con el PIN de la caja. El PIN no se toca aquí (tiene su propia pantalla).
+    """
+    from zyra.core.text import clean
+    from zyra.data.models.users import is_valid_email
+
+    actor = require("gestionar_usuarios")
+    with session_scope(write=True) as db:
+        me = db.get(User, actor.user_id)
+        if me is None or not me.has_password:
+            raise AuthError("Su cuenta no tiene contraseña. Pida al dueño que la configure.")
+        if not me.check_password(confirm_password or ""):
+            raise AuthError("La contraseña no es correcta.")
+
+        user = db.get(User, user_id)
+        if user is None:
+            raise AuthError("El usuario ya no existe.")
+        new_name = upper(name)
+        if not new_name:
+            raise AuthError("El nombre de usuario es obligatorio.")
+        clash = db.query(User.id).filter(User.name == new_name, User.id != user_id).first()
+        if clash is not None:
+            raise AuthError(f"Ya existe un usuario llamado {new_name.title()}.")
+        new_email = (email or "").strip().lower()
+        if new_email:
+            if not is_valid_email(new_email):
+                raise AuthError("Ese correo no parece válido. Revise que tenga @ y un dominio.")
+            taken = db.query(User.id).filter(User.email == new_email, User.id != user_id).first()
+            if taken is not None:
+                raise AuthError("Ese correo ya está en uso por otro usuario.")
+        elif user.role in ADMIN_ROLES and user.has_password:
+            raise AuthError("Un dueño o administrador necesita correo para recuperar su PIN.")
+
+        user.name = new_name
+        user.email = new_email or None
+        user.full_name = clean(full_name)
+        user.phone = clean(phone)
+        logger.info(f"Datos de {new_name.title()} actualizados por {actor.name.title()}")
+
+
 def set_active(user_id: int, active: bool) -> None:
     """Desactivar en vez de borrar: sus ventas y movimientos siguen firmados."""
     require("gestionar_usuarios")
@@ -397,6 +448,22 @@ class UserRow(Serializable):
     last_login: _dt.datetime | None
     #: Sólo lo tienen los que pueden recuperar su PIN solos.
     email: str = ""
+
+
+def user_details(user_id: int) -> dict[str, str]:
+    """Datos editables de una persona, para llenar el formulario de edición."""
+    require("gestionar_usuarios")
+    with session_scope() as db:
+        user = db.get(User, user_id)
+        if user is None:
+            raise AuthError("El usuario ya no existe.")
+        return {
+            "name": user.name,
+            "full_name": user.full_name or "",
+            "email": user.email or "",
+            "phone": user.phone or "",
+            "role": user.role,
+        }
 
 
 def list_users(include_inactive: bool = False) -> list[UserRow]:

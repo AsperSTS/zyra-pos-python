@@ -104,3 +104,15 @@ def test_el_instalador_ofrece_la_autoprueba_y_no_borra_los_datos():
     iss = _leer("installer", "zyra.iss")
     assert "--autoprueba --autoprueba-aviso" in iss
     assert "%APPDATA%" in iss and "NO se toca" in iss
+
+
+def test_el_icono_de_la_app_existe_en_los_tres_formatos():
+    """Sin estos archivos la app sale con el ícono genérico de Python (en macOS, Windows y dentro de la ventana)."""
+    from PySide6.QtGui import QImage
+
+    assets = ROOT / "assets"
+    assert (assets / "icon.icns").is_file() and (assets / "icon.ico").is_file() and (assets / "icon.png").is_file()
+    imagen = QImage(str(assets / "icon.png"))
+    assert not imagen.isNull() and imagen.width() == imagen.height() == 1024
+    assert (assets / "icon.icns").read_bytes()[:4] == b"icns"
+    assert (assets / "icon.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"

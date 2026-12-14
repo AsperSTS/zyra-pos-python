@@ -103,7 +103,19 @@ def adopt(path: Path, allow_differences: bool = False) -> None:
         raise ImportError_("Ese archivo no es una base importada por Zyra.")
     if row[0] != "ok" and not allow_differences:
         raise ImportError_("La conciliación de esa importación no cuadró; no puede utilizarse sin revisarla antes.")
+    from zyra.config.settings import get_settings
+
+    settings = get_settings()
+    if settings.eleventa_imported_at:
+        # Una segunda importación reemplazaría también las ventas y cambios hechos después de la primera.
+        raise ImportError_("Esta computadora ya usa datos de Eleventa. No es posible importarlos de nuevo sin perder "
+                           "lo que se registró después.")
     try:
         backup_service.replace_database(path, note="Automático antes de usar la base importada")
     except backup_service.BackupError as exc:
         raise ImportError_(str(exc)) from exc
+    from datetime import datetime
+
+    settings = get_settings()
+    settings.eleventa_imported_at = datetime.now().isoformat(timespec="seconds")
+    settings.save()

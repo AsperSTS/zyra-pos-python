@@ -104,6 +104,7 @@ class ImportEleventaPanel(QWidget):
 
     def set_source(self, path: Path) -> None:
         self.inp_file.setText(str(path))
+        self.btn_import.setVisible(True)
         self.btn_import.setEnabled(True)
         self.result = None
         self.lbl_result.setText("")
@@ -142,6 +143,8 @@ class ImportEleventaPanel(QWidget):
     def _on_done(self, result: ImportResult) -> None:
         self._finish_thread()
         self.result = result
+        # Ya se copió: volver a pulsar "Importar" no aporta nada. Solo vuelve a aparecer al elegir otro archivo.
+        self.btn_import.setVisible(False)
         self.lbl_result.setText(result.headline)
         self.lbl_result.setStyleSheet(f"color:{SUCCESS if result.ok else DANGER};")
         self.lbl_summary.setText(result.summary)

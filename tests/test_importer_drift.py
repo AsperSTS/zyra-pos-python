@@ -79,7 +79,7 @@ def test_una_base_creada_como_la_crea_el_importador_no_tiene_migraciones_pendien
     ruta = tmp_path / "x.db"
     sync_schema(create_engine(f"sqlite:///{ruta}"))
     motor = create_engine(f"sqlite:///{ruta}")
-    assert schema_version(motor) == 2
+    assert schema_version(motor) == 3
     diff = schema_diff(motor)
     assert not any(diff.values()), diff
     with sqlite3.connect(ruta) as con:
@@ -102,7 +102,7 @@ def test_lo_importado_se_abre_en_zyra_sin_migraciones_pendientes(importada):
     reporte, destino = importada
     assert reporte.ok
     motor = create_engine(f"sqlite:///{destino}")
-    assert schema_version(motor) == 2
+    assert schema_version(motor) == 3
     assert not any(schema_diff(motor).values())
     reporte_sync = sync_schema(motor, backup=False)
     assert not reporte_sync.changed  # abrirla en Zyra no cambia nada

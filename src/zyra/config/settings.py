@@ -37,6 +37,9 @@ class Settings:
     business_name: str = "Mi Negocio"
     #: Nombre del archivo del logo dentro de la carpeta de datos ("" = sin logo).
     logo_file: str = ""
+    #: Cuándo se usaron datos de Eleventa en esta instalación ("" = nunca). Mientras esté, no se puede volver a importar
+    #: encima: reemplazaría todo lo que se registró después.
+    eleventa_imported_at: str = ""
     currency_symbol: str = "$"
     tax_rate: float = 0.0
     receipt_footer: str = "¡Gracias por su compra!"

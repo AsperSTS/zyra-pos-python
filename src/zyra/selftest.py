@@ -85,7 +85,7 @@ def run(output: str | None = None, notify: bool = False) -> int:
         manager = reset_db(f"sqlite:///{workspace / 'zyra.db'}")
         healthy, detail = get_db().integrity_check()
         assert healthy, detail
-        assert schema_version(manager.engine) == 2, "la base nueva debe nacer en el esquema v2 (dinero en centavos)"
+        assert schema_version(manager.engine) == 3, "la base nueva debe nacer en la versión actual del esquema"
         state["manager"] = manager
         return "esquema v2, integridad ok"
 

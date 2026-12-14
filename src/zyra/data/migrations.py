@@ -50,9 +50,12 @@ from sqlalchemy.schema import CreateIndex
 
 from zyra.data.base import Base
 from zyra.data.money_migration import (
+    SCHEMA_VERSION_CURRENT,
+    SCHEMA_VERSION_LOOSE_CODES,
     SCHEMA_VERSION_MONEY_CENTS,
     convert_to_cents,
     needs_conversion,
+    schema_version,
     set_schema_version,
 )
 
@@ -73,13 +76,15 @@ class SchemaReport:
     initial_creation: bool = False
     #: Valores de dinero/cantidad pasados de REAL (pesos) a enteros (centavos/milésimas) al subir una base v1 a v2.
     money_converted: int = 0
+    #: True cuando los códigos de barras dejaron de ser únicos (versión 3 del esquema).
+    codes_loosened: bool = False
 
     @property
     def changed(self) -> bool:
         """¿Se alteró una base que ya tenía datos?"""
         if self.initial_creation:
             return False
-        return bool(self.created_tables or self.added_columns or self.created_indexes or self.money_converted)
+        return bool(self.created_tables or self.added_columns or self.created_indexes or self.money_converted or self.codes_loosened)
 
     def summary(self) -> str:
         if self.initial_creation:
@@ -107,7 +112,7 @@ def sync_schema(engine: Engine, backup: bool = True) -> SchemaReport:
     # Base vacía: se crea el esquema y se acabó. No hay datos que arriesgar.
     if not existing_tables:
         Base.metadata.create_all(engine)
-        set_schema_version(engine, SCHEMA_VERSION_MONEY_CENTS)  # una base nueva nace con el dinero en centavos
+        set_schema_version(engine, SCHEMA_VERSION_CURRENT)  # una base nueva nace con la versión actual del esquema
         report.initial_creation = True
         report.created_tables = sorted(t.name for t in Base.metadata.sorted_tables)
         logger.info(report.summary())
@@ -115,7 +120,8 @@ def sync_schema(engine: Engine, backup: bool = True) -> SchemaReport:
 
     pending = _plan(inspector, existing_tables)
     convert_money = needs_conversion(engine)  # base v1: dinero en REAL, hay que pasarlo a centavos (una vez)
-    if not pending["tables"] and not pending["columns"] and not pending["indexes"] and not convert_money:
+    loosen = schema_version(engine) < SCHEMA_VERSION_LOOSE_CODES  # base v1/v2: el código de barras aún era único
+    if not pending["tables"] and not pending["columns"] and not pending["indexes"] and not convert_money and not loosen:
         return report
 
     # Copia antes de tocar nada. Si el ALTER falla a media, el archivo previo
@@ -152,6 +158,9 @@ def sync_schema(engine: Engine, backup: bool = True) -> SchemaReport:
 
     if convert_money:  # después de la estructura: las columnas nuevas ya existen. Una transacción: todo o nada.
         report.money_converted = convert_to_cents(engine).converted_values
+    if loosen:  # después del dinero: el orden importa porque ambas reconstruyen tablas
+        _loosen_barcodes(engine, existing_tables)
+        report.codes_loosened = True
 
     report.needs_attention.extend(_detect_unhandled(inspector, existing_tables))
 
@@ -159,6 +168,43 @@ def sync_schema(engine: Engine, backup: bool = True) -> SchemaReport:
     for aviso in report.needs_attention:
         logger.warning(f"Esquema — requiere revisión: {aviso}")
     return report
+
+
+def _loosen_barcodes(engine: Engine, existing_tables: set[str]) -> None:
+    """Quita la unicidad del código de barras en productos y en sus códigos alternos (versión 3).
+
+    Es una reconstrucción de tablas, igual que la conversión de dinero: una sola transacción, con las llaves foráneas
+    apagadas durante el cambio y una verificación al final. Si algo falla, la base queda como estaba.
+    """
+    from zyra.data.money_migration import rebuild_table
+
+    tables = {t.name: t for t in Base.metadata.sorted_tables}
+    raw = engine.raw_connection()
+    previous = raw.isolation_level
+    cursor = raw.cursor()
+    try:
+        raw.isolation_level = None  # transacción explícita
+        cursor.execute("PRAGMA foreign_keys=OFF")
+        broken_before = len(cursor.execute("PRAGMA foreign_key_check").fetchall())
+        cursor.execute("BEGIN IMMEDIATE")
+        try:
+            for name in ("products", "product_barcodes"):
+                if name in existing_tables:
+                    rebuild_table(cursor, tables[name])
+            broken_after = len(cursor.execute("PRAGMA foreign_key_check").fetchall())
+            if broken_after > broken_before:
+                raise ValueError(f"La reconstrucción dejó {broken_after - broken_before} llave(s) foránea(s) rotas.")
+            cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION_LOOSE_CODES}")
+            cursor.execute("COMMIT")
+        except BaseException:
+            cursor.execute("ROLLBACK")
+            raise
+    finally:
+        raw.isolation_level = previous
+        cursor.execute("PRAGMA foreign_keys=ON")
+        raw.close()
+    engine.dispose()
+    logger.info("Códigos de barras: ya pueden repetirse entre productos (esquema v3).")
 
 
 # ── Planificación ────────────────────────────────────────────────────────

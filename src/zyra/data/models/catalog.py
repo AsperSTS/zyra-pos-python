@@ -56,7 +56,8 @@ class ProductBarcode(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     product_id = Column(Integer, ForeignKey("products.id"), index=True, nullable=False)
-    barcode = Column(String, unique=True, index=True, nullable=False)
+    #: No es único (desde la versión 3): dos productos distintos pueden llevar el mismo código; en la caja se elige cuál.
+    barcode = Column(String, index=True, nullable=False)
     #: Nota opcional para distinguirlos ("SERIE 2024", "EMPAQUE AZUL").
     label = Column(String, default="")
     created_at = Column(DateTime, default=utcnow)
@@ -72,8 +73,9 @@ class Product(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
 
-    #: Código principal. Puede ser el de fábrica o uno interno de 4 dígitos.
-    barcode = Column(String, unique=True, index=True, nullable=False)
+    #: Código principal. Puede ser el de fábrica o uno interno de 4 dígitos. No es único: el mismo código puede
+    #: existir en productos de categorías distintas, y en la caja se elige cuál se vende.
+    barcode = Column(String, index=True, nullable=False)
     code_type = Column(String, default=CODE_BARCODE)
     #: Código corto de 4 dígitos para artículos sin código de fábrica (un
     #: comal, una escoba). Se teclea en la caja en vez de escanear.
