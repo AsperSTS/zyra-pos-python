@@ -1,4 +1,6 @@
-# Zyra — Punto de Venta
+# Zyra — Punto de Venta (versión Python)
+
+> Versión histórica. Zyra continúa en [zyra-pos](https://github.com/AsperSTS/zyra-pos), reescrito en Rust.
 
 Punto de venta de escritorio para negocios pequeños en México. Funciona sin internet, en la computadora que ya tiene la tienda.
 
