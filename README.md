@@ -21,7 +21,6 @@ pip install -r requirements.txt
 PYTHONPATH=src python -m zyra.app
 ```
 
-Las guías de uso están en [PANTALLAS.md](PANTALLAS.md) y el plan de trabajo en [PLAN.md](PLAN.md).
 
 ## Tecnología
 
